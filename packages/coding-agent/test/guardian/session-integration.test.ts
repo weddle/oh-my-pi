@@ -10,8 +10,8 @@
  * settings switch changing `isEnabledForSurface` on a running session, approval
  * cards that render and survive reload but never reach the provider, an appeal
  * that is single-use and branch-bound, a breaker that reaches
- * `AgentSession.abort`, and a default-reviewer miss that follows the session's
- * *current* primary model across a model switch.
+ * `AgentSession.abort`, and an interactively accepted primary reviewer that is
+ * pinned for the session instead of following later model switches.
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { Agent } from "@oh-my-pi/pi-agent-core";
@@ -344,31 +344,32 @@ describe("guardian display-only cards on a live session", () => {
 		expect(h.agent.state.messages).toHaveLength(0);
 	});
 
-	it("reviews with the session's live primary model when the default reviewer is missing", async () => {
-		// No `codex-auto-review` in this catalog: Codex parity degrades to the
-		// turn's own model rather than dropping review.
+	it("pins an interactively accepted primary model as the session reviewer", async () => {
 		const h = await harness({ reviewerModels: [PRIMARY_MODEL] });
 		const calls = scriptCompletions([verdictMessage("allow"), verdictMessage("allow")]);
 
+		const preparation = await h.gate.prepareReviewer(async () => "use-primary");
+		expect(preparation).toBe("guardian");
 		await h.gate.review(reviewRequest());
 		expect(calls[0].model.id).toBe(PRIMARY_MODEL.id);
 
-		// A mid-session model switch is visible to the very next review: the gate
-		// resolves per call through a live closure, not a captured model.
+		// The interactive choice writes a session-only Guardian role. A later
+		// primary-model switch therefore cannot silently change the reviewer.
 		h.agent.setModel(SWITCHED_MODEL);
 		await h.gate.review(reviewRequest({ toolCallId: "call-2" }));
-		expect(calls[1].model.id).toBe(SWITCHED_MODEL.id);
+		expect(calls[1].model.id).toBe(PRIMARY_MODEL.id);
 
 		const audits = auditsIn(h.sessionManager);
 		expect(audits.map(audit => audit.model)).toEqual([
 			`${PRIMARY_MODEL.provider}/${PRIMARY_MODEL.id}`,
-			`${SWITCHED_MODEL.provider}/${SWITCHED_MODEL.id}`,
+			`${PRIMARY_MODEL.provider}/${PRIMARY_MODEL.id}`,
 		]);
-		expect(audits.every(audit => audit.degradedModel)).toBe(true);
+		expect(audits.every(audit => !audit.degradedModel)).toBe(true);
 
-		// One notice per substituted model, visible only in the transcript.
+		// Interactive confirmation is visible only in the transcript and is
+		// emitted once because the session role resolves on subsequent calls.
 		const transcriptTypes = customTypesIn(h.sessionManager.buildSessionContext({ transcript: true }));
-		expect(transcriptTypes.filter(type => type === GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE)).toHaveLength(2);
+		expect(transcriptTypes.filter(type => type === GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE)).toHaveLength(1);
 		expect(customTypesIn(h.sessionManager.buildSessionContext())).toEqual([]);
 		expect(customTypesIn(rebuildAfterResume(h.sessionManager))).toEqual([]);
 	});

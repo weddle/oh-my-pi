@@ -72,21 +72,24 @@ modelRoles:
   guardian: anthropic/claude-sonnet-4-5
 ```
 
-An explicit override always wins and is never silently replaced. Reviews use
-low reasoning effort when the selected model supports it, otherwise that
-model's default effort.
+An explicit override wins whenever it resolves. If either that override or the
+default reviewer is missing, an interactive session asks whether to assign the
+exact current primary model to `modelRoles.guardian` for this session or switch
+to **Ask** and show the normal human approval prompt. Cancellation chooses Ask.
+No substitution occurs without that decision. Reviews use low reasoning effort
+when the selected model supports it, otherwise that model's default effort.
 
 ### Failure posture
 
-Every automatic approval, degradation, denial, and reviewer failure is visible
-and recorded. Infrastructure failures block one action but do not terminate the
-session.
+Every automatic approval, interactive reviewer substitution, denial, and
+reviewer failure is visible and recorded. Infrastructure failures block one
+action but do not terminate the session.
 
 | State | Behavior |
 | --- | --- |
 | Headless Write/Ask, no explicit Guardian role, no authenticated Codex | No reviewer is configured; the approval remains blocked because no interactive UI exists. |
-| Default reviewer cannot be resolved | Continue review with the session's primary model; show and persist a degradation notice. |
-| Explicit `modelRoles.guardian` cannot be resolved | Block that action with a `no-model` reviewer error; do not substitute another model. |
+| Default or explicit reviewer cannot be resolved, interactive UI available | Prompt once to use the exact current primary model as the session's Guardian reviewer or switch the session to Ask. The Ask choice sends the pending action to the normal human prompt. |
+| Default or explicit reviewer cannot be resolved, no interactive UI | Block that action with a `no-model` reviewer error. Never substitute the primary model. |
 | Missing API key, timeout, provider error, or malformed verdict | Block that action as reviewer unavailable; the primary turn may choose another action. |
 | Model denial | Block that action and record the denial. |
 | Three consecutive denials, or ten denials among the last fifty reviews | Interrupt that agent's run and append a `guardian-breaker` audit entry. |
@@ -122,8 +125,8 @@ Every review appends a durable `guardian-verdict` custom entry to session JSONL,
 including the review/action ids and hash, outcome, risk, authorization,
 rationale, selected model, timing, attempt count, transcript flags, and whether
 an appeal was consumed. Breaker trips append `guardian-breaker`. Visible allow
-and degradation cards survive transcript reload but are excluded from the
-primary model's context.
+and interactively confirmed reviewer-selection cards survive transcript reload
+but are excluded from the primary model's context.
 
 Guardian's vendored Codex policy mentions investigation tools, but this v1
 reviewer cannot open files, inspect external state, or use vision. It must decide

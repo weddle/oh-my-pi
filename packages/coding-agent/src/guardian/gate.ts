@@ -37,6 +37,9 @@ import {
 	type GuardianDeniedAction,
 	type GuardianGateDeps,
 	type GuardianOutcome,
+	type GuardianReviewerFallbackDecision,
+	type GuardianReviewerFallbackPrompt,
+	type GuardianReviewPreparation,
 	type GuardianReviewRequest,
 	type GuardianRisk,
 	type GuardianUserAuthorization,
@@ -181,7 +184,6 @@ interface GuardianReviewerResolution {
 	model?: Model<Api>;
 	/** `provider/id` when resolved, otherwise the selector that failed to resolve. */
 	selector: string;
-	degradedModel: boolean;
 }
 
 interface GuardianAuditDraft {
@@ -217,8 +219,8 @@ export class GuardianGate {
 	/** At most one appeal is ever pending, and it survives exactly one match. */
 	#pendingAppeal: GuardianAppealContext | undefined;
 
-	/** Model selectors already announced as substitutions, to announce each once. */
-	readonly #announcedDegradations = new Set<string>();
+	/** Coalesces simultaneous missing-reviewer prompts within one session. */
+	#reviewerPreparation?: Promise<GuardianReviewPreparation>;
 
 	constructor(deps: GuardianGateDeps) {
 		this.#deps = deps;
@@ -244,6 +246,57 @@ export class GuardianGate {
 		if (hasUI) return false;
 		if (settings.getModelRole("guardian") !== undefined) return true;
 		return modelRegistry.getAvailable().some(model => model.provider === "openai-codex");
+	}
+
+	/**
+	 * Resolve a reviewer before an interactive wrapper starts review.
+	 *
+	 * A missing configured reviewer is never substituted automatically. An
+	 * interactive caller may offer the exact primary model as a session-only
+	 * Guardian role or switch the session to Ask. Without a chooser (headless,
+	 * SDK, or subagent), review proceeds to the ordinary fail-closed `no-model`
+	 * outcome.
+	 */
+	async prepareReviewer(
+		choose?: (prompt: GuardianReviewerFallbackPrompt) => Promise<GuardianReviewerFallbackDecision>,
+	): Promise<GuardianReviewPreparation> {
+		const reviewer = this.#resolveReviewer();
+		if (reviewer.model || !choose) return "guardian";
+		if (this.#reviewerPreparation) return this.#reviewerPreparation;
+
+		const pending = (async (): Promise<GuardianReviewPreparation> => {
+			const primaryModel = this.#deps.getPrimaryModel();
+			const primarySelector = modelKey(primaryModel);
+			const decision = await choose({
+				missingReviewer: reviewer.selector,
+				primaryModel: primarySelector,
+			});
+			if (decision === "use-primary") {
+				this.#deps.settings.overrideModelRoles({ guardian: primarySelector });
+				const content =
+					`Guardian reviewer ${reviewer.selector} is unavailable; ` +
+					`using ${primarySelector} for this session after interactive confirmation.`;
+				logger.warn("guardian: user accepted primary model as reviewer", {
+					missingReviewer: reviewer.selector,
+					substituted: primarySelector,
+				});
+				this.#deps.appendDisplayOnlyMessage(GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE, content, {
+					missingReviewer: reviewer.selector,
+					model: primarySelector,
+					interactive: true,
+				});
+				return "guardian";
+			}
+
+			this.#deps.settings.override("tools.approvalMode", "ask");
+			return "ask";
+		})();
+		this.#reviewerPreparation = pending;
+		try {
+			return await pending;
+		} finally {
+			if (this.#reviewerPreparation === pending) this.#reviewerPreparation = undefined;
+		}
 	}
 
 	/**
@@ -282,7 +335,7 @@ export class GuardianGate {
 					outcome: "unavailable",
 					unavailableReason: reason,
 					model: reviewer.selector,
-					degradedModel: reviewer.degradedModel,
+					degradedModel: false,
 					durationMs: Date.now() - startedMs,
 					transcriptTruncated,
 					transcriptDegraded,
@@ -331,7 +384,6 @@ export class GuardianGate {
 				approvalMode: req.approvalMode,
 				actionHash,
 				appeal,
-				degradedModel: reviewer.degradedModel,
 			}),
 		);
 		const systemPrompt = renderGuardianSystemPrompt();
@@ -339,8 +391,6 @@ export class GuardianGate {
 		// own default (`review.rs:741-747`); an unsupported effort would be
 		// rejected downstream, so `undefined` means "whatever the model does".
 		const reasoning = getSupportedEfforts(model).includes(Effort.Low) ? Effort.Low : undefined;
-
-		if (reviewer.degradedModel) this.#announceModelDegradation(reviewer.selector);
 
 		// 3-4. Complete and validate. Only a missing or invalid verdict retries.
 		let attempts = 0;
@@ -390,7 +440,7 @@ export class GuardianGate {
 					userAuthorization: verdict.user_authorization,
 					rationale: verdict.rationale,
 					model: reviewer.selector,
-					degradedModel: reviewer.degradedModel,
+					degradedModel: false,
 					durationMs: Date.now() - startedMs,
 					transcriptTruncated: transcript.truncated,
 					transcriptDegraded: transcript.degraded,
@@ -413,7 +463,7 @@ export class GuardianGate {
 				outcome: "unavailable",
 				unavailableReason: failureReason,
 				model: reviewer.selector,
-				degradedModel: reviewer.degradedModel,
+				degradedModel: false,
 				durationMs: Date.now() - startedMs,
 				transcriptTruncated: transcript.truncated,
 				transcriptDegraded: transcript.degraded,
@@ -507,38 +557,16 @@ export class GuardianGate {
 		const explicitRole = settings.getModelRole("guardian");
 		if (explicitRole !== undefined) {
 			const model = resolveModelRoleValue(explicitRole, availableModels, { settings, matchPreferences }).model;
-			return model
-				? { model, selector: modelKey(model), degradedModel: false }
-				: { selector: explicitRole, degradedModel: false };
+			return model ? { model, selector: modelKey(model) } : { selector: explicitRole };
 		}
 
 		const preferred = resolveModelRoleValue(GUARDIAN_DEFAULT_MODEL, availableModels, {
 			settings,
 			matchPreferences,
 		}).model;
-		if (preferred) return { model: preferred, selector: modelKey(preferred), degradedModel: false };
+		if (preferred) return { model: preferred, selector: modelKey(preferred) };
 
-		// Codex parity: a catalog miss on the *default* reviewer falls back to the
-		// turn's own model (`review.rs:768-787`) rather than dropping review. omp
-		// adds only loudness — the substitution is announced and logged.
-		const primary = this.#deps.getPrimaryModel();
-		return { model: primary, selector: modelKey(primary), degradedModel: true };
-	}
-
-	#announceModelDegradation(selector: string): void {
-		if (this.#announcedDegradations.has(selector)) return;
-		this.#announcedDegradations.add(selector);
-		const content =
-			`⚠ Auto-reviewer model ${GUARDIAN_DEFAULT_MODEL} is unavailable; ` +
-			`this session's primary model ${selector} is reviewing escalations instead.`;
-		logger.warn("guardian: default reviewer unavailable, degrading to primary model", {
-			defaultModel: GUARDIAN_DEFAULT_MODEL,
-			substituted: selector,
-		});
-		this.#deps.appendDisplayOnlyMessage(GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE, content, {
-			defaultModel: GUARDIAN_DEFAULT_MODEL,
-			model: selector,
-		});
+		return { selector: GUARDIAN_DEFAULT_MODEL };
 	}
 
 	/** Steps 5-7: breakers, then durable audit, then the visible approval card. */

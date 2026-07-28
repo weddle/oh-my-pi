@@ -33,8 +33,9 @@ system, while adding **Guardian** as a second approval axis.
 
 Normal omp policy still decides **when** a tool call requires authorization.
 Guardian can decide **who** reviews that escalation: the human at the keyboard,
-or a dedicated one-shot reviewer model. Every automatic approval, degradation,
-denial, and reviewer failure is visible and written to the session audit log.
+or a dedicated one-shot reviewer model. Every automatic approval, reviewer
+selection, denial, and reviewer failure is visible and written to the session
+audit log.
 
 The initial Guardian work is based on upstream omp `v17.1.6`. The fork keeps
 the upstream `main` branch available separately; `feat/guardian-auto-review` is
@@ -131,6 +132,13 @@ mode, the SDK, or CI has no keyboard at which to ask. Yolo removes that
 checkpoint; Guardian evaluates it, records a verdict, and fails the call closed
 when review cannot complete.
 
+If a configured reviewer cannot be resolved in an interactive session,
+Guardian pauses before reviewing and offers two session-only choices: use the
+exact current primary model as the Guardian reviewer, or switch to **Ask** and
+return the pending action to the normal human approval prompt. It never
+substitutes an arbitrary primary model without that choice. Headless sessions
+cannot make this decision and fail the action closed with `no-model`.
+
 Read-tier calls are automatic in every mode. **Approve for me** uses the same
 boundary as **Ask**, but opts into Guardian on interactive surfaces too.
 `guardian.subagents` independently controls new child sessions:
@@ -166,9 +174,11 @@ modelRoles:
 Setting `tools.approvalMode: yolo` instead would auto-approve every tier, so the
 configured Guardian would normally have no escalation to review.
 
-If the implicit Codex reviewer disappears from the catalog, Guardian degrades
-loudly to the primary model. An explicit broken reviewer is never substituted:
-that action blocks. API errors, timeouts, and malformed verdicts also block the
+If either the default or an explicit reviewer cannot be resolved, an
+interactive session asks whether to use the exact current primary model as the
+Guardian reviewer for this session or switch to **Ask**. Cancellation chooses
+Ask. Headless sessions cannot authorize a substitution and block the action
+with `no-model`. API errors, timeouts, and malformed verdicts also block the
 action without terminating the surrounding session.
 
 - `/guardian` opens the same **Write / Ask / Approve for me / Yolo** selector
@@ -224,8 +234,8 @@ inheritance, fan-out, and breaker tests. Real smoke scenarios exercise:
 
 - interactive `auto` and live **Approve for me** switching;
 - visible approvals and exact-action denial appeals;
-- no-reviewer, explicit non-Codex reviewer, broken-reviewer, and degraded-model
-  paths;
+- no-reviewer, explicit non-Codex reviewer, broken-reviewer, and interactive
+  reviewer-fallback paths;
 - child and grandchild review plus terminal breaker abort; and
 - the provider-safety boundary where Guardian must not be called.
 

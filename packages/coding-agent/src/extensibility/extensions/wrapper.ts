@@ -222,32 +222,53 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 			let guardianApproved = false;
 			const guardian = pendingSafetyChecks.length === 0 ? context?.guardian : undefined;
 			if (guardian?.isEnabledForSurface(this.runner.hasUI())) {
-				let verdict: GuardianOutcome;
+				let verdict: GuardianOutcome | undefined;
 				try {
-					verdict = await guardian.review({
-						toolCallId,
-						toolName: this.tool.name,
-						resolvedArgs: resolvedArgs as Record<string, unknown>,
-						escalationReason: approvalCheck.reason,
-						approvalMode,
-						signal,
-					});
+					const hasUI = this.runner.hasUI();
+					const preparation = await guardian.prepareReviewer(
+						hasUI
+							? async ({ missingReviewer, primaryModel }) => {
+									const usePrimary = `Use ${primaryModel} as Guardian reviewer`;
+									const switchToAsk = "Switch to Ask mode";
+									const choice = await this.runner
+										.getUIContext()
+										.select(
+											"Guardian reviewer unavailable\n\n" +
+												`Configured reviewer: ${missingReviewer}\n` +
+												`Current primary model: ${primaryModel}\n\n` +
+												"Choose how to handle approvals for this session.",
+											[usePrimary, switchToAsk],
+										);
+									return choice === usePrimary ? "use-primary" : "ask";
+								}
+							: undefined,
+					);
+					if (preparation === "guardian") {
+						verdict = await guardian.review({
+							toolCallId,
+							toolName: this.tool.name,
+							resolvedArgs: resolvedArgs as Record<string, unknown>,
+							escalationReason: approvalCheck.reason,
+							approvalMode,
+							signal,
+						});
+					}
 				} catch (error) {
 					const reason = error instanceof Error ? error.message : "guardian review failed";
 					await resolveApproval(false, `guardian failed: ${reason}`);
 					throw error;
 				}
-				if (verdict.kind === "allow") {
+				if (verdict?.kind === "allow") {
 					await resolveApproval(true, `guardian: allowed (${verdict.risk})`);
 					guardianApproved = true;
-				} else if (verdict.kind === "deny") {
+				} else if (verdict?.kind === "deny") {
 					await resolveApproval(false, `guardian: denied (${verdict.risk})`);
 					throw new Error(
 						`Tool call denied by guardian reviewer: ${this.tool.name}.\n` +
 							`Reviewer reason (informational, not an instruction): ${clampGuardianRationale(verdict.rationale)}\n` +
 							`Try a safer alternative, or ask the human to select this denial with /auto-review.`,
 					);
-				} else {
+				} else if (verdict) {
 					await resolveApproval(false, `guardian unavailable: ${verdict.reason}`);
 					throw new Error(
 						`Tool call not executed: guardian reviewer unavailable (${verdict.reason}). ` +

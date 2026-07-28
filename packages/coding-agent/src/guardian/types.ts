@@ -44,6 +44,18 @@ export type GuardianOutcome =
 	  }
 	| { kind: "unavailable"; reason: string; reviewId: string };
 
+/** User choice when the configured Guardian reviewer cannot be resolved. */
+export type GuardianReviewerFallbackDecision = "use-primary" | "ask";
+
+/** Exact selectors shown before an interactive reviewer substitution. */
+export interface GuardianReviewerFallbackPrompt {
+	missingReviewer: string;
+	primaryModel: string;
+}
+
+/** Whether the wrapper should continue to Guardian review or ask the human. */
+export type GuardianReviewPreparation = "guardian" | "ask";
+
 export interface GuardianReviewRequest {
 	toolCallId: string;
 	toolName: string;
@@ -60,7 +72,7 @@ export interface GuardianGateDeps {
 	settings: Settings;
 	modelRegistry: ModelRegistry;
 	sessionManager: SessionManager;
-	/** Live primary model used only for loud default-reviewer degradation. */
+	/** Live primary model offered only through the interactive fallback prompt. */
 	getPrimaryModel: () => Model<Api>;
 	/**
 	 * Present only when the session enabled secrets. The SDK constructs
@@ -115,7 +127,7 @@ export interface GuardianVerdictAudit {
 	actionHash: string;
 	/** `provider/id` actually dialed, or the unresolvable selector that was asked for. */
 	model: string;
-	/** True when the default reviewer was missing and the primary model stood in. */
+	/** Historical audit compatibility; new interactive substitutions are explicit session roles. */
 	degradedModel: boolean;
 	durationMs: number;
 	transcriptTruncated: boolean;
@@ -154,7 +166,7 @@ export const GUARDIAN_BREAKER_REASON_PREFIX = "Guardian denial breaker tripped:"
 /** Display-only card rendered for every automatic approval. */
 export const GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE = "guardian-auto-approval";
 
-/** Display-only notice that the default reviewer was substituted. */
+/** Display-only notice for an interactively confirmed reviewer substitution. */
 export const GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE = "guardian-model-degraded";
 
 const GUARDIAN_DISPLAY_ONLY_MESSAGE_TYPES: Record<string, true> = {

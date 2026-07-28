@@ -42,6 +42,8 @@ function createHarness(
 		reviewError?: Error;
 		userPolicies?: Record<string, unknown>;
 		approvalMode?: "ask" | "approve-for-me" | "write" | "yolo";
+		reviewerMissing?: { missingReviewer: string; primaryModel: string };
+		fallbackDecision?: "use-primary" | "ask";
 		extensionVeto?: boolean;
 	} = {},
 ) {
@@ -53,13 +55,25 @@ function createHarness(
 		return { content: [{ type: "text" as const, text: "executed" }] };
 	});
 	const isEnabledForSurface = vi.fn((surfaceHasUI: boolean) => options.guardianEnabled?.(surfaceHasUI) ?? true);
+	const prepareReviewer = vi.fn(
+		async (
+			choose?: (prompt: { missingReviewer: string; primaryModel: string }) => Promise<"use-primary" | "ask">,
+		) => {
+			if (!options.reviewerMissing || !choose) return "guardian" as const;
+			const decision = await choose(options.reviewerMissing);
+			return decision === "ask" ? ("ask" as const) : ("guardian" as const);
+		},
+	);
 	const review = vi.fn(async () => {
 		sequence.push("guardian");
 		if (options.reviewError) throw options.reviewError;
 		return options.outcome ?? ALLOW;
 	});
-	const select = vi.fn(async () => {
+	const select = vi.fn(async (_title: string, choices: string[]) => {
 		sequence.push("human");
+		if (choices.includes("Switch to Ask mode")) {
+			return options.fallbackDecision === "use-primary" ? choices[0] : "Switch to Ask mode";
+		}
 		return "Approve";
 	});
 	const runner = {
@@ -90,7 +104,7 @@ function createHarness(
 		approval: { tier: "exec" as const, reason: "requires elevated authorization" },
 		execute,
 	};
-	const guardian = { isEnabledForSurface, review } as unknown as GuardianGate;
+	const guardian = { isEnabledForSurface, prepareReviewer, review } as unknown as GuardianGate;
 	const settings = {
 		get: (path: string) => {
 			if (path === "tools.approvalMode") return options.approvalMode ?? "ask";
@@ -113,6 +127,7 @@ function createHarness(
 		execute,
 		isEnabledForSurface,
 		review,
+		prepareReviewer,
 		select,
 		setHasUI: (next: boolean) => {
 			hasUI = next;
@@ -245,6 +260,57 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 		]);
 		expect(harness.sequence).toEqual(["tool_approval_requested", "guardian", "tool_approval_resolved", "execute"]);
 		expect(harness.select).not.toHaveBeenCalled();
+	});
+
+	it("asks before substituting the primary model and then runs Guardian review", async () => {
+		const harness = createHarness({
+			approvalMode: "approve-for-me",
+			reviewerMissing: {
+				missingReviewer: "openai-codex/codex-auto-review",
+				primaryModel: "openrouter/example/arbitrary-model",
+			},
+			fallbackDecision: "use-primary",
+			outcome: ALLOW,
+		});
+
+		await harness.wrapper.execute("guardian-fallback-accepted", {} as never, undefined, undefined, harness.context());
+
+		expect(harness.prepareReviewer).toHaveBeenCalledTimes(1);
+		expect(harness.select.mock.calls[0][0]).toContain("Guardian reviewer unavailable");
+		expect(harness.select.mock.calls[0][1]).toEqual([
+			"Use openrouter/example/arbitrary-model as Guardian reviewer",
+			"Switch to Ask mode",
+		]);
+		expect(harness.review).toHaveBeenCalledTimes(1);
+		expect(harness.sequence).toEqual([
+			"tool_approval_requested",
+			"human",
+			"guardian",
+			"tool_approval_resolved",
+			"execute",
+		]);
+	});
+
+	it("falls through to human approval after switching to Ask", async () => {
+		const harness = createHarness({
+			approvalMode: "approve-for-me",
+			reviewerMissing: {
+				missingReviewer: "missing/reviewer",
+				primaryModel: "arbitrary/default",
+			},
+			fallbackDecision: "ask",
+		});
+
+		await harness.wrapper.execute("guardian-fallback-ask", {} as never, undefined, undefined, harness.context());
+
+		expect(harness.prepareReviewer).toHaveBeenCalledTimes(1);
+		expect(harness.review).not.toHaveBeenCalled();
+		expect(harness.select).toHaveBeenCalledTimes(2);
+		expect(harness.events).toEqual([
+			{ type: "tool_approval_requested", reason: "requires elevated authorization" },
+			{ type: "tool_approval_resolved", approved: true },
+		]);
+		expect(harness.execute).toHaveBeenCalledTimes(1);
 	});
 
 	it("turns a guardian denial into an agent-visible tool error after resolving approval", async () => {

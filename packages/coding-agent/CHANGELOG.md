@@ -4,9 +4,11 @@
 
 ### Added
 
-- Added the Guardian automatic approval reviewer with a unified root **Write / Ask / Approve for me / Yolo** selector across `/settings`, `/guardian`, and `--approval-mode`; **Approve for me** uses Ask's write/exec boundary with Guardian as reviewer. Includes headless auto-review, visible allow and degradation cards, durable verdict audits, exact-action `/auto-review` appeals, Codex-parity denial breakers, and independent inherited `guardian.subagents` controls.
+- Added the Guardian automatic approval reviewer with a unified root **Write / Ask / Approve for me / Yolo** selector across `/settings`, `/guardian`, and `--approval-mode`; **Approve for me** uses Ask's write/exec boundary with Guardian as reviewer. Includes headless auto-review, visible allow and reviewer-selection cards, durable verdict audits, exact-action `/auto-review` appeals, Codex-parity denial breakers, and independent inherited `guardian.subagents` controls.
 
 ### Changed
+
+- Replaced automatic primary-model fallback when a Guardian reviewer is missing. Interactive sessions now ask whether to use the exact current primary model as the session's reviewer or switch to Ask; headless sessions fail closed with `no-model`.
 
 - Disabled Guardian core self-update through `omp update`, including `--check` and `--force`, so the fork cannot be replaced by upstream npm, Homebrew, mise, or release binaries. Core updates are now source-managed, upstream startup checks default off, and `omp update -l` remains available for plugins.
 

@@ -39,8 +39,6 @@ export interface GuardianPromptInput {
 	actionHash: string;
 	/** Emitted only for a pending, matching, one-use appeal. */
 	appeal?: GuardianAppealContext;
-	/** The default reviewer was unavailable and the primary model stood in. */
-	degradedModel?: boolean;
 }
 
 /**
@@ -78,11 +76,6 @@ function harnessContextBlock(input: GuardianPromptInput): string {
 	if (input.transcript.degraded) {
 		lines.push(
 			"History integrity: DEGRADED. At least one compaction discarded history that could not be recovered for this review.",
-		);
-	}
-	if (input.degradedModel) {
-		lines.push(
-			"Reviewer model: the configured default reviewer was unavailable and this session's primary model is standing in.",
 		);
 	}
 	lines.push(">>> HARNESS CONTEXT END");

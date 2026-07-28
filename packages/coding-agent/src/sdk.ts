@@ -2523,9 +2523,9 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			settings,
 			modelRegistry,
 			sessionManager,
-			// Live and lazy, like the abort closure below: the reviewer resolves per
-			// call, so a mid-session `/model` switch must be visible to the
-			// default-reviewer degradation fallback. This is the same value
+			// Live and lazy: when a configured reviewer is missing, the
+			// interactive fallback prompt must name the current primary model
+			// rather than a construction-time capture. This is the same value
 			// `AgentSession.model` exposes.
 			getPrimaryModel: () => agent.state.model,
 			obfuscator,

@@ -125,6 +125,7 @@ interface DisplayedMessage {
 
 interface GateHarness {
 	gate: GuardianGate;
+	settings: Settings;
 	branch: SessionEntry[];
 	displayed: DisplayedMessage[];
 	aborts: string[];
@@ -195,7 +196,7 @@ function createGate(options: GateOptions = {}): GateHarness {
 	const breakerEntries = (): SessionEntry[] =>
 		branch.filter(entry => entry.type === "custom" && entry.customType === GUARDIAN_BREAKER_ENTRY_TYPE);
 
-	return { gate, branch, displayed, aborts, audits, breakerEntries };
+	return { gate, settings, branch, displayed, aborts, audits, breakerEntries };
 }
 
 function request(overrides: Partial<GuardianReviewRequest> = {}): GuardianReviewRequest {
@@ -292,30 +293,53 @@ describe("GuardianGate reviewer resolution", () => {
 		expect(calls[0].options?.reasoning).toBeUndefined();
 	});
 
-	it("degrades a default-model catalog miss to the primary model, loudly", async () => {
+	it("uses the primary model only after interactive session confirmation", async () => {
+		const harness = createGate({ models: [PRIMARY_MODEL] });
+		const calls = scriptCompletions([verdictMessage({})]);
+		const choose = vi.fn(async () => "use-primary" as const);
+
+		const preparation = await harness.gate.prepareReviewer(choose);
+		const outcome = await harness.gate.review(request());
+
+		expect(preparation).toBe("guardian");
+		expect(choose).toHaveBeenCalledWith({
+			missingReviewer: GUARDIAN_DEFAULT_MODEL,
+			primaryModel: "openai/gpt-5.6",
+		});
+		expect(harness.settings.getModelRole("guardian")).toBe("openai/gpt-5.6");
+		expect(outcome.kind).toBe("allow");
+		expect(calls[0].model.id).toBe("gpt-5.6");
+		expect(harness.audits()[0]).toMatchObject({ model: "openai/gpt-5.6", degradedModel: false });
+		const notice = harness.displayed.find(message => message.customType === GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE);
+		expect(notice?.content).toContain("after interactive confirmation");
+	});
+
+	it("switches the session to Ask when interactive fallback is declined", async () => {
+		const harness = createGate({ models: [PRIMARY_MODEL] });
+
+		const preparation = await harness.gate.prepareReviewer(async () => "ask");
+
+		expect(preparation).toBe("ask");
+		expect(harness.settings.get("tools.approvalMode")).toBe("ask");
+		expect(harness.settings.getModelRole("guardian")).toBeUndefined();
+		expect(harness.audits()).toHaveLength(0);
+		expect(harness.displayed).toHaveLength(0);
+	});
+
+	it("fails closed on a default-model miss without an interactive decision", async () => {
 		const harness = createGate({ models: [PRIMARY_MODEL] });
 		const calls = scriptCompletions([verdictMessage({})]);
 
 		const outcome = await harness.gate.review(request());
 
-		expect(outcome.kind).toBe("allow");
-		expect(calls[0].model.id).toBe("gpt-5.6");
-		expect(harness.audits()[0]).toMatchObject({ model: "openai/gpt-5.6", degradedModel: true });
-		const notice = harness.displayed.find(m => m.customType === GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE);
-		expect(notice?.content).toContain(GUARDIAN_DEFAULT_MODEL);
-		expect(notice?.content).toContain("openai/gpt-5.6");
-	});
-
-	it("does not announce primary-model degradation before a review can start", async () => {
-		const harness = createGate({ models: [PRIMARY_MODEL], noApiKey: true });
-		scriptCompletions([verdictMessage({})]);
-
-		const outcome = await harness.gate.review(request());
-
-		expect(outcome).toMatchObject({ kind: "unavailable", reason: "no-api-key" });
-		expect(harness.displayed.some(message => message.customType === GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE)).toBe(
-			false,
-		);
+		expect(outcome).toMatchObject({ kind: "unavailable", reason: "no-model" });
+		expect(calls).toHaveLength(0);
+		expect(harness.audits()[0]).toMatchObject({
+			model: GUARDIAN_DEFAULT_MODEL,
+			degradedModel: false,
+			attempts: 0,
+		});
+		expect(harness.displayed).toHaveLength(0);
 	});
 
 	it("blocks with no-api-key without calling the reviewer", async () => {
