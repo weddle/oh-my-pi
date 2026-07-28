@@ -107,8 +107,7 @@ when review cannot complete.
 
 Read-tier calls are automatic in every mode. **Approve for me** uses the same
 boundary as **Ask**, but opts into Guardian on interactive surfaces too.
-`guardian.subagents`
-independently controls new child sessions:
+`guardian.subagents` independently controls new child sessions:
 
 | Value | Child behavior |
 | --- | --- |

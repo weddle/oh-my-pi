@@ -23,8 +23,8 @@ authorization boundary; Guardian changes who answers at that boundary.
 | `approve-for-me` | `read` | Guardian reviews `write` and `exec`, replacing the human prompt. | Guardian is explicitly requested; reviewer failure blocks the call. | Guardian reviews `write` and `exec`. |
 | `yolo` (default) | `read`, `write`, `exec` | Execute every tier without ordinary approval. | Execute every tier unattended. | Guardian is normally idle because no escalation exists. |
 
-“Guardian configured” means an explicit `modelRoles.guardian` is resolvable or
-the authenticated Codex default reviewer is available. Write and Ask retain
+“Guardian configured” means an explicit `modelRoles.guardian` is set or the
+authenticated Codex default reviewer is available. Write and Ask retain
 normal omp's human approval semantics in an interactive session. In a headless
 session, the same escalation would otherwise block because print mode, the SDK,
 and CI have no human prompt surface. Routing that escalation to Guardian
