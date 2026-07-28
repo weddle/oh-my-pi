@@ -174,4 +174,36 @@ describe("settings layout", () => {
 			},
 		]);
 	});
+
+	it("exposes guardian.subagents as an independent Approvals submenu, default off", () => {
+		const def = getSettingsForTab("interaction").find(def => def.path === "guardian.subagents");
+
+		expect(def?.type).toBe("submenu");
+		if (def?.type !== "submenu") throw new Error("guardian.subagents should render as a submenu");
+		expect(def.group).toBe("Approvals");
+		expect(def.label).toBe("Approve for me on subagents");
+		expect(SETTINGS_SCHEMA["guardian.subagents"].default).toBe("off");
+		expect(SETTINGS_SCHEMA["guardian.subagents"].values).toEqual(["off", "write", "always-ask"]);
+		expect(def.options).toEqual([
+			{
+				value: "off",
+				label: "Off",
+				description: "Subagents run unattended at yolo, same as no-guardian users today.",
+			},
+			{
+				value: "write",
+				label: "Write (recommended)",
+				description:
+					"Subagents run at the write approval tier with the guardian reviewing every escalation: exec-tier calls such as bash, eval, browser, and task are reviewed while ordinary writes stay fast.",
+			},
+			{
+				value: "always-ask",
+				label: "Always ask",
+				description:
+					"Subagents run at the always-ask approval tier with the guardian reviewing every escalation, including ordinary write-tier calls.",
+			},
+		]);
+		// Independent axis from guardian.mode: `off` here is not `guardian.mode`'s `off`.
+		expect(SETTINGS_SCHEMA["guardian.mode"].default).toBe("auto");
+	});
 });

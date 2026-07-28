@@ -4,7 +4,14 @@
  * prints and the values the TUI dispatch branches on can never drift from
  * each other.
  */
-import { GUARDIAN_MODE_OPTIONS, GUARDIAN_MODE_VALUES, type GuardianMode } from "../../config/settings-schema";
+import {
+	GUARDIAN_MODE_OPTIONS,
+	GUARDIAN_MODE_VALUES,
+	GUARDIAN_SUBAGENTS_OPTIONS,
+	GUARDIAN_SUBAGENTS_VALUES,
+	type GuardianMode,
+	type GuardianSubagentsMode,
+} from "../../config/settings-schema";
 import type { GuardianDeniedAction } from "../../guardian/types";
 
 /** Narrow a lowercased `/guardian` verb to a valid `guardian.mode` value. */
@@ -16,6 +23,19 @@ export function isGuardianMode(value: string): value is GuardianMode {
 export function formatGuardianModeStatus(mode: GuardianMode): string {
 	const option = GUARDIAN_MODE_OPTIONS.find(candidate => candidate.value === mode);
 	return option ? `Guardian approvals: ${option.label} — ${option.description}` : `Guardian approvals: ${mode}`;
+}
+
+/** Narrow a lowercased `/guardian subagents` verb to a valid `guardian.subagents` value. */
+export function isGuardianSubagentsMode(value: string): value is GuardianSubagentsMode {
+	return (GUARDIAN_SUBAGENTS_VALUES as readonly string[]).includes(value);
+}
+
+/** `label — description` for a subagents mode, read from the settings schema so status output and the `/settings` submenu never say different things. */
+export function formatGuardianSubagentsStatus(mode: GuardianSubagentsMode): string {
+	const option = GUARDIAN_SUBAGENTS_OPTIONS.find(candidate => candidate.value === mode);
+	return option
+		? `Guardian approvals for subagents: ${option.label} — ${option.description}`
+		: `Guardian approvals for subagents: ${mode}`;
 }
 
 /**

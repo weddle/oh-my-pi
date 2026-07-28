@@ -828,6 +828,7 @@ export function createSubagentSettings(
 	snapshot["tier.openai"] = subagentTiers.openai ?? "none";
 	snapshot["tier.anthropic"] = subagentTiers.anthropic ?? "none";
 	snapshot["tier.google"] = subagentTiers.google ?? "none";
+	const subagentGuardianMode = baseSettings.get("guardian.subagents");
 	return Settings.isolated({
 		...snapshot,
 		// Async jobs and bash auto-backgrounding are inherited from the parent:
@@ -837,9 +838,20 @@ export function createSubagentSettings(
 		// race-free (previously both were force-disabled here).
 
 		// Subagents run headless — there is no UI to confirm prompts against, so
-		// the parent task approval is the authorization boundary. Use yolo mode
-		// to preserve unattended subagent execution. User `tools.approval` policies still apply.
-		"tools.approvalMode": "yolo",
+		// `guardian.subagents` is the authorization boundary instead of the
+		// parent task approval. `off` is the legacy-yolo arm: every tier
+		// auto-approves, exactly as before this setting existed, for users who
+		// have not opted in. Any other value picks that tier as the child's own
+		// `tools.approvalMode` and turns on `guardian.mode: approve-for-me` for
+		// this child, so its own `GuardianGate.isEnabledForSurface` delegates
+		// escalations to a real reviewer instead of running unattended. User
+		// `tools.approval` policies still apply in both arms.
+		...(subagentGuardianMode === "off"
+			? { "tools.approvalMode": "yolo" }
+			: {
+					"tools.approvalMode": subagentGuardianMode,
+					"guardian.mode": "approve-for-me",
+				}),
 		...overrides,
 	});
 }

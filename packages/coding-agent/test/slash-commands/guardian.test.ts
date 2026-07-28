@@ -5,9 +5,10 @@ import { executeBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-comm
 import type { SlashCommandRuntime } from "@oh-my-pi/pi-coding-agent/slash-commands/types";
 
 type GuardianMode = "auto" | "off" | "approve-for-me";
+type GuardianSubagentsMode = "off" | "write" | "always-ask";
 
-function acpRuntime(initialMode: GuardianMode = "auto") {
-	const store: Record<string, unknown> = { "guardian.mode": initialMode };
+function acpRuntime(initialMode: GuardianMode = "auto", initialSubagentsMode: GuardianSubagentsMode = "off") {
+	const store: Record<string, unknown> = { "guardian.mode": initialMode, "guardian.subagents": initialSubagentsMode };
 	const get = vi.fn((path: string) => store[path]);
 	const override = vi.fn((path: string, value: unknown) => {
 		store[path] = value;
@@ -23,8 +24,8 @@ function acpRuntime(initialMode: GuardianMode = "auto") {
 	return { get, override, set, output, notifyConfigChanged, runtime, store };
 }
 
-function tuiRuntime(initialMode: GuardianMode = "auto") {
-	const store: Record<string, unknown> = { "guardian.mode": initialMode };
+function tuiRuntime(initialMode: GuardianMode = "auto", initialSubagentsMode: GuardianSubagentsMode = "off") {
+	const store: Record<string, unknown> = { "guardian.mode": initialMode, "guardian.subagents": initialSubagentsMode };
 	const get = vi.fn((path: string) => store[path]);
 	const override = vi.fn((path: string, value: unknown) => {
 		store[path] = value;
@@ -94,7 +95,64 @@ describe("/guardian slash command (ACP/text)", () => {
 
 		expect(h.override).not.toHaveBeenCalled();
 		expect(h.set).not.toHaveBeenCalled();
-		expect(h.output).toHaveBeenCalledWith("Usage: /guardian [auto|off|approve-for-me|status]");
+		expect(h.output).toHaveBeenCalledWith("Usage: /guardian [auto|off|approve-for-me|status|subagents]");
+	});
+});
+
+describe("/guardian subagents slash command (ACP/text)", () => {
+	it("writes only guardian.subagents in the runtime-override layer, leaving guardian.mode untouched", async () => {
+		const h = acpRuntime("auto", "off");
+
+		const result = await executeAcpBuiltinSlashCommand("/guardian subagents write", h.runtime);
+
+		expect(result).toEqual({ consumed: true });
+		expect(h.override).toHaveBeenCalledWith("guardian.subagents", "write");
+		expect(h.override).not.toHaveBeenCalledWith("guardian.mode", expect.anything());
+		expect(h.set).not.toHaveBeenCalled();
+		expect(h.output).toHaveBeenCalledWith(
+			"Guardian approvals for subagents: Write (recommended) — Subagents run at the write approval tier with the guardian reviewing every escalation: exec-tier calls such as bash, eval, browser, and task are reviewed while ordinary writes stay fast.",
+		);
+		expect(h.notifyConfigChanged).toHaveBeenCalledTimes(1);
+	});
+
+	it("accepts off and always-ask as session-only overrides", async () => {
+		for (const mode of ["off", "always-ask"] as const) {
+			const h = acpRuntime("auto", "write");
+			await executeAcpBuiltinSlashCommand(`/guardian subagents ${mode}`, h.runtime);
+			expect(h.override).toHaveBeenCalledWith("guardian.subagents", mode);
+			expect(h.set).not.toHaveBeenCalled();
+		}
+	});
+
+	it("reports the live subagents status on a bare `subagents` invocation without changing anything", async () => {
+		const h = acpRuntime("auto", "always-ask");
+
+		await executeAcpBuiltinSlashCommand("/guardian subagents", h.runtime);
+
+		expect(h.override).not.toHaveBeenCalled();
+		expect(h.notifyConfigChanged).not.toHaveBeenCalled();
+		expect(h.output).toHaveBeenCalledWith(expect.stringContaining("Guardian approvals for subagents: Always ask"));
+	});
+
+	it("reports subagents status explicitly without changing anything", async () => {
+		const h = acpRuntime("auto", "write");
+
+		await executeAcpBuiltinSlashCommand("/guardian subagents status", h.runtime);
+
+		expect(h.override).not.toHaveBeenCalled();
+		expect(h.output).toHaveBeenCalledWith(
+			expect.stringContaining("Guardian approvals for subagents: Write (recommended)"),
+		);
+	});
+
+	it("rejects unknown subagents arguments with usage and never touches settings", async () => {
+		const h = acpRuntime("auto", "off");
+
+		await executeAcpBuiltinSlashCommand("/guardian subagents bogus", h.runtime);
+
+		expect(h.override).not.toHaveBeenCalled();
+		expect(h.set).not.toHaveBeenCalled();
+		expect(h.output).toHaveBeenCalledWith("Usage: /guardian subagents [off|write|always-ask|status]");
 	});
 });
 
@@ -162,6 +220,79 @@ describe("/guardian slash command (TUI)", () => {
 		await executeBuiltinSlashCommand("/guardian bogus", h.runtime);
 
 		expect(h.override).not.toHaveBeenCalled();
-		expect(h.showStatus).toHaveBeenCalledWith("Usage: /guardian [auto|off|approve-for-me|status]");
+		expect(h.showStatus).toHaveBeenCalledWith("Usage: /guardian [auto|off|approve-for-me|status|subagents]");
+	});
+});
+
+describe("/guardian subagents slash command (TUI)", () => {
+	it("opens the subagents selector with the exact Approvals settings labels on a bare `subagents` invocation", async () => {
+		const h = tuiRuntime("auto", "off");
+		h.showHookSelector.mockResolvedValueOnce("Write (recommended)");
+
+		const handled = await executeBuiltinSlashCommand("/guardian subagents", h.runtime);
+
+		expect(handled).toBe(true);
+		expect(h.showHookSelector).toHaveBeenCalledWith("Guardian approvals for subagents", [
+			{ label: "Off", description: "Subagents run unattended at yolo, same as no-guardian users today." },
+			{
+				label: "Write (recommended)",
+				description:
+					"Subagents run at the write approval tier with the guardian reviewing every escalation: exec-tier calls such as bash, eval, browser, and task are reviewed while ordinary writes stay fast.",
+			},
+			{
+				label: "Always ask",
+				description:
+					"Subagents run at the always-ask approval tier with the guardian reviewing every escalation, including ordinary write-tier calls.",
+			},
+		]);
+		expect(h.override).toHaveBeenCalledWith("guardian.subagents", "write");
+		expect(h.override).not.toHaveBeenCalledWith("guardian.mode", expect.anything());
+		expect(h.set).not.toHaveBeenCalled();
+		expect(h.showStatus).toHaveBeenCalledWith(
+			"Guardian approvals for subagents: Write (recommended) — Subagents run at the write approval tier with the guardian reviewing every escalation: exec-tier calls such as bash, eval, browser, and task are reviewed while ordinary writes stay fast.",
+		);
+		expect(h.setText).toHaveBeenCalledWith("");
+	});
+
+	it("does nothing when the subagents selector is cancelled", async () => {
+		const h = tuiRuntime("auto", "off");
+		h.showHookSelector.mockResolvedValueOnce(undefined);
+
+		await executeBuiltinSlashCommand("/guardian subagents", h.runtime);
+
+		expect(h.override).not.toHaveBeenCalled();
+		expect(h.showStatus).not.toHaveBeenCalled();
+	});
+
+	it("sets a subagents mode directly from an argument without opening the selector", async () => {
+		const h = tuiRuntime("auto", "write");
+
+		await executeBuiltinSlashCommand("/guardian subagents off", h.runtime);
+
+		expect(h.showHookSelector).not.toHaveBeenCalled();
+		expect(h.override).toHaveBeenCalledWith("guardian.subagents", "off");
+		expect(h.set).not.toHaveBeenCalled();
+		expect(h.showStatus).toHaveBeenCalledWith(expect.stringContaining("Guardian approvals for subagents: Off"));
+	});
+
+	it("reports subagents status without opening the selector or touching settings", async () => {
+		const h = tuiRuntime("auto", "always-ask");
+
+		await executeBuiltinSlashCommand("/guardian subagents status", h.runtime);
+
+		expect(h.showHookSelector).not.toHaveBeenCalled();
+		expect(h.override).not.toHaveBeenCalled();
+		expect(h.showStatus).toHaveBeenCalledWith(
+			expect.stringContaining("Guardian approvals for subagents: Always ask"),
+		);
+	});
+
+	it("rejects unknown subagents arguments with usage", async () => {
+		const h = tuiRuntime("auto", "off");
+
+		await executeBuiltinSlashCommand("/guardian subagents bogus", h.runtime);
+
+		expect(h.override).not.toHaveBeenCalled();
+		expect(h.showStatus).toHaveBeenCalledWith("Usage: /guardian subagents [off|write|always-ask|status]");
 	});
 });

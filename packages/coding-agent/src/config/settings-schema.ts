@@ -403,6 +403,35 @@ export const GUARDIAN_MODE_OPTIONS: ReadonlyArray<SubmenuOption<GuardianMode>> =
 	},
 ];
 
+/**
+ * Guardian approval delegation for subagents (`task/executor.ts`'s
+ * `createSubagentSettings`). A separate axis from `guardian.mode`: root
+ * `tools.approvalMode` defaults to `yolo`
+ * (`settings-schema.ts` `tools.approvalMode` below), so a child that merely
+ * inherited the parent's approval mode would inherit `yolo` and silently stay
+ * unreviewed. This enum owns the child's own `tools.approvalMode` instead —
+ * "off" is legacy `yolo`, "write" and "always-ask" pick the child's own
+ * approval tier and turn on `guardian.mode: approve-for-me` for that child.
+ */
+export const GUARDIAN_SUBAGENTS_VALUES = ["off", "write", "always-ask"] as const;
+export type GuardianSubagentsMode = (typeof GUARDIAN_SUBAGENTS_VALUES)[number];
+
+export const GUARDIAN_SUBAGENTS_OPTIONS: ReadonlyArray<SubmenuOption<GuardianSubagentsMode>> = [
+	{ value: "off", label: "Off", description: "Subagents run unattended at yolo, same as no-guardian users today." },
+	{
+		value: "write",
+		label: "Write (recommended)",
+		description:
+			"Subagents run at the write approval tier with the guardian reviewing every escalation: exec-tier calls such as bash, eval, browser, and task are reviewed while ordinary writes stay fast.",
+	},
+	{
+		value: "always-ask",
+		label: "Always ask",
+		description:
+			"Subagents run at the always-ask approval tier with the guardian reviewing every escalation, including ordinary write-tier calls.",
+	},
+];
+
 export const SETTINGS_SCHEMA = {
 	// ────────────────────────────────────────────────────────────────────────
 	// General settings (no UI)
@@ -3684,6 +3713,27 @@ export const SETTINGS_SCHEMA = {
 			description:
 				"Whether to delegate ordinary tool-approval escalations to the guardian reviewer. 'Auto' reviews only when no interactive UI is present. 'Off' never delegates. 'Approve for me' always delegates on every root surface. /guardian changes this for the running session only; this default persists through /settings.",
 			options: GUARDIAN_MODE_OPTIONS,
+		},
+	},
+
+	// Guardian approval delegation for subagents (interaction tab; consumed by
+	// `createSubagentSettings`, `task/executor.ts`). Separate axis from
+	// `guardian.mode`: `off` is the sole legacy-yolo arm — see the
+	// `GUARDIAN_SUBAGENTS_VALUES` doc comment above for why the parent's
+	// `tools.approvalMode` cannot simply be inherited. Session-scoped changes
+	// go through `/guardian subagents`, which writes the runtime-override
+	// layer only; a switch applies to children spawned after it.
+	"guardian.subagents": {
+		type: "enum",
+		values: GUARDIAN_SUBAGENTS_VALUES,
+		default: "off",
+		ui: {
+			tab: "interaction",
+			group: "Approvals",
+			label: "Approve for me on subagents",
+			description:
+				"Whether spawned subagents run under a guardian reviewer instead of yolo. 'Off' preserves unattended yolo subagents. 'Write' (recommended) reviews subagent exec-tier calls such as bash, eval, browser, and task while ordinary writes stay fast. 'Always ask' also reviews subagent write-tier calls. /guardian subagents changes this for the running session only; this default persists through /settings and applies only to children spawned after the switch.",
+			options: GUARDIAN_SUBAGENTS_OPTIONS,
 		},
 	},
 

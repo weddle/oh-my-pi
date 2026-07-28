@@ -1398,4 +1398,49 @@ describe("Settings", () => {
 			expect(reloaded.get("guardian.mode")).toBe("approve-for-me");
 		});
 	});
+
+	describe("guardian.subagents", () => {
+		it("defaults to off and never writes to disk from a runtime override — only settings.set (/settings) persists", async () => {
+			const configuredSettings = await Settings.init({ cwd: projectDir, agentDir });
+			expect(configuredSettings.get("guardian.subagents")).toBe("off");
+
+			configuredSettings.override("guardian.subagents", "write");
+			expect(configuredSettings.get("guardian.subagents")).toBe("write");
+			await configuredSettings.flush();
+			expect((await readSettings()).guardian).toBeUndefined();
+
+			configuredSettings.clearOverride("guardian.subagents");
+			expect(configuredSettings.get("guardian.subagents")).toBe("off");
+
+			configuredSettings.set("guardian.subagents", "always-ask");
+			expect(configuredSettings.get("guardian.subagents")).toBe("always-ask");
+			await configuredSettings.flush();
+			expect((await readSettings()).guardian).toEqual({ subagents: "always-ask" });
+		});
+
+		it("survives a fresh reload once persisted via settings.set", async () => {
+			const first = await Settings.init({ cwd: projectDir, agentDir });
+			first.set("guardian.subagents", "write");
+			await first.flush();
+
+			const reloaded = await Settings.init({ cwd: projectDir, agentDir });
+			expect(reloaded.get("guardian.subagents")).toBe("write");
+		});
+
+		it("stays independent from guardian.mode: each keeps its own default and its own override", async () => {
+			const configuredSettings = await Settings.init({ cwd: projectDir, agentDir });
+
+			configuredSettings.override("guardian.mode", "approve-for-me");
+			configuredSettings.override("guardian.subagents", "write");
+			expect(configuredSettings.get("guardian.mode")).toBe("approve-for-me");
+			expect(configuredSettings.get("guardian.subagents")).toBe("write");
+
+			configuredSettings.clearOverride("guardian.mode");
+			expect(configuredSettings.get("guardian.mode")).toBe("auto");
+			expect(configuredSettings.get("guardian.subagents")).toBe("write");
+
+			configuredSettings.clearOverride("guardian.subagents");
+			expect(configuredSettings.get("guardian.subagents")).toBe("off");
+		});
+	});
 });

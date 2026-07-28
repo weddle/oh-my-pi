@@ -228,12 +228,19 @@ export class GuardianGate {
 	 * Settings are intentionally read for every approval call: `/guardian`
 	 * changes the runtime override layer, so caching this decision would leave a
 	 * running session on its old reviewer mode.
-	 * Root scope is deliberate: Step 4's `guardian.subagents` setting owns child
-	 * delegation independently and replaces the early subagent return below.
+	 *
+	 * Root and child scope are independent axes. A subagent surface (`isSubagent`)
+	 * is keyed to its own `guardian.subagents` — carried into the child's
+	 * settings snapshot unchanged by `createSubagentSettings`
+	 * (`task/executor.ts`), which stamps only the derived `tools.approvalMode`
+	 * and `guardian.mode` from it. `off` is the only value that disables
+	 * delegation; `write` and `always-ask` both delegate, with the "when" axis
+	 * already encoded in the child's own `tools.approvalMode`. Root surfaces
+	 * keep the existing `guardian.mode` tri-state, unrelated to subagent status.
 	 */
 	isEnabledForSurface(hasUI: boolean): boolean {
 		const { modelRegistry, settings } = this.#deps;
-		if (this.#deps.isSubagent) return false;
+		if (this.#deps.isSubagent) return settings.get("guardian.subagents") !== "off";
 		const mode = settings.get("guardian.mode");
 		if (mode === "off") return false;
 		if (mode === "approve-for-me") return true;

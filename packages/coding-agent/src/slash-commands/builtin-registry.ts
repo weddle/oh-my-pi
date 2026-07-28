@@ -16,7 +16,12 @@ import {
 import { applyProviderGlobalsFromSettings } from "../config/provider-globals";
 import type { SettingPath, SettingValue } from "../config/settings";
 import { settings } from "../config/settings";
-import { GUARDIAN_MODE_OPTIONS, type GuardianMode } from "../config/settings-schema";
+import {
+	GUARDIAN_MODE_OPTIONS,
+	GUARDIAN_SUBAGENTS_OPTIONS,
+	type GuardianMode,
+	type GuardianSubagentsMode,
+} from "../config/settings-schema";
 import {
 	clearPluginRootsAndCaches,
 	resolveActiveProjectRegistryPath,
@@ -60,7 +65,9 @@ import { formatDuration } from "./helpers/format";
 import {
 	formatGuardianDenialList,
 	formatGuardianModeStatus,
+	formatGuardianSubagentsStatus,
 	isGuardianMode,
+	isGuardianSubagentsMode,
 	reportGuardianDenialSelection,
 } from "./helpers/guardian";
 import { createMarketplaceManager } from "./helpers/marketplace-manager";
@@ -166,6 +173,17 @@ async function applyComputerUseToggle(session: AgentSession, enable: boolean): P
  */
 function applyGuardianMode(session: AgentSession, mode: GuardianMode): void {
 	session.settings.override("guardian.mode", mode);
+}
+
+/**
+ * Apply a session-scoped guardian-subagents switch: the runtime-override
+ * layer only, same contract as `applyGuardianMode`. Children already running
+ * keep the settings snapshot `createSubagentSettings` captured at spawn time
+ * (`task/executor.ts`); only children spawned after this call see the new
+ * value.
+ */
+function applyGuardianSubagentsMode(session: AgentSession, mode: GuardianSubagentsMode): void {
+	session.settings.override("guardian.subagents", mode);
 }
 
 const AUTOCOMPLETE_DETAIL_LIMIT = 48;
@@ -667,25 +685,45 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 	{
 		name: "guardian",
 		description: "Delegate ordinary tool-approval prompts to the guardian reviewer for this session",
-		acpInputHint: "[auto|off|approve-for-me|status]",
-		// Step 4 extends this dispatch with a `subagents [off|write|always-ask|status]`
-		// arm — same runtime-override-only contract as the root arm below.
-		// `parseSubcommand` already isolates the first token, so that arm slots
-		// in without touching root-mode parsing.
+		acpInputHint: "[auto|off|approve-for-me|status|subagents [off|write|always-ask|status]]",
+		// `subagents` is a nested arm: `parseSubcommand` isolates "subagents" as
+		// the top-level verb, then a second `parseSubcommand` over its `rest`
+		// isolates the child-mode verb — same runtime-override-only contract as
+		// the root arm below, just keyed to `guardian.subagents` instead of
+		// `guardian.mode`.
 		subcommands: [
 			...GUARDIAN_MODE_OPTIONS.map(option => ({ name: option.value, description: option.description ?? "" })),
 			{ name: "status", description: "Show the current guardian mode for this session" },
+			{
+				name: "subagents",
+				description: "Approve for me on subagents spawned after the switch",
+				usage: "[off|write|always-ask|status]",
+			},
 		],
 		allowArgs: true,
 		getTuiAutocompleteDescription: runtime => `Guardian: ${runtime.ctx.session.settings.get("guardian.mode")}`,
 		handle: async (command, runtime) => {
-			const { verb } = parseSubcommand(command.args);
+			const { verb, rest } = parseSubcommand(command.args);
+			if (verb === "subagents") {
+				const { verb: subVerb } = parseSubcommand(rest);
+				if (!subVerb || subVerb === "status") {
+					await runtime.output(formatGuardianSubagentsStatus(runtime.session.settings.get("guardian.subagents")));
+					return commandConsumed();
+				}
+				if (!isGuardianSubagentsMode(subVerb)) {
+					return usage("Usage: /guardian subagents [off|write|always-ask|status]", runtime);
+				}
+				applyGuardianSubagentsMode(runtime.session, subVerb);
+				await runtime.output(formatGuardianSubagentsStatus(subVerb));
+				await runtime.notifyConfigChanged?.();
+				return commandConsumed();
+			}
 			if (!verb || verb === "status") {
 				await runtime.output(formatGuardianModeStatus(runtime.session.settings.get("guardian.mode")));
 				return commandConsumed();
 			}
 			if (!isGuardianMode(verb)) {
-				return usage("Usage: /guardian [auto|off|approve-for-me|status]", runtime);
+				return usage("Usage: /guardian [auto|off|approve-for-me|status|subagents]", runtime);
 			}
 			applyGuardianMode(runtime.session, verb);
 			await runtime.output(formatGuardianModeStatus(verb));
@@ -694,7 +732,38 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 		},
 		handleTui: async (command, runtime) => {
 			const ctx = runtime.ctx;
-			const { verb } = parseSubcommand(command.args);
+			const { verb, rest } = parseSubcommand(command.args);
+			if (verb === "subagents") {
+				const { verb: subVerb } = parseSubcommand(rest);
+				if (!subVerb) {
+					const items = GUARDIAN_SUBAGENTS_OPTIONS.map(option => ({
+						label: option.label,
+						description: option.description,
+					}));
+					const choice = await ctx.showHookSelector("Guardian approvals for subagents", items);
+					ctx.editor.setText("");
+					if (!choice) return;
+					const selected = GUARDIAN_SUBAGENTS_OPTIONS.find(option => option.label === choice);
+					if (!selected) return;
+					applyGuardianSubagentsMode(ctx.session, selected.value);
+					ctx.showStatus(formatGuardianSubagentsStatus(selected.value));
+					return;
+				}
+				if (subVerb === "status") {
+					ctx.showStatus(formatGuardianSubagentsStatus(ctx.session.settings.get("guardian.subagents")));
+					ctx.editor.setText("");
+					return;
+				}
+				if (!isGuardianSubagentsMode(subVerb)) {
+					ctx.showStatus("Usage: /guardian subagents [off|write|always-ask|status]");
+					ctx.editor.setText("");
+					return;
+				}
+				applyGuardianSubagentsMode(ctx.session, subVerb);
+				ctx.showStatus(formatGuardianSubagentsStatus(subVerb));
+				ctx.editor.setText("");
+				return;
+			}
 			if (!verb) {
 				const items = GUARDIAN_MODE_OPTIONS.map(option => ({
 					label: option.label,
@@ -715,7 +784,7 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 				return;
 			}
 			if (!isGuardianMode(verb)) {
-				ctx.showStatus("Usage: /guardian [auto|off|approve-for-me|status]");
+				ctx.showStatus("Usage: /guardian [auto|off|approve-for-me|status|subagents]");
 				ctx.editor.setText("");
 				return;
 			}
