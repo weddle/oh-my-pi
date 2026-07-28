@@ -478,6 +478,15 @@ tools:
 | `tools.artifactTailBytes` | number | `20` | KB of tail kept inline on spill. |
 | `tools.artifactTailLines` | number | `500` | Max tail lines kept inline on spill. |
 
+Approval modes preserve normal interactive omp semantics: `write` asks a human
+for exec-tier calls, while `ask` asks for write- and exec-tier calls. On a
+headless surface those prompts have no human recipient. When a Guardian reviewer
+is configured, omp routes the same escalation to Guardian instead of blocking;
+it does not widen what is automatically approved. This differs from `yolo`,
+which removes the escalation entirely and therefore normally gives Guardian
+nothing to review. See [Tool approval mode](approval-mode.md) for the complete
+mapping and failure behavior.
+
 Individual built-in tools are toggled by their own keys, e.g. `bash.enabled`, `launch.enabled`, `eval.py`, `eval.js`, `glob.enabled`, `grep.enabled`, `fetch.enabled`, `browser.enabled`, `computer.enabled`, `astEdit.enabled`, `astGrep.enabled`, `web_search.enabled`, and `inspect_image.enabled`.
 
 ### Native computer use

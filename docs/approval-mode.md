@@ -13,18 +13,29 @@ Tools without an `approval` declaration are treated as `exec`. This is the safe 
 ## Root modes
 
 Configure `tools.approvalMode` in `/settings`, select it with `/guardian`, or
-pass `--approval-mode` for one process:
+pass `--approval-mode` for one process. The mode creates the normal omp
+authorization boundary; Guardian changes who answers at that boundary.
 
-| Mode | Auto-approves | Escalates | Reviewer |
-| --- | --- | --- | --- |
-| `write` | `read`, `write` | `exec` | Human in an interactive UI; Guardian on a configured headless surface |
-| `ask` | `read` | `write`, `exec` | Human in an interactive UI; Guardian on a configured headless surface |
-| `approve-for-me` | `read` | `write`, `exec` | Guardian on every root surface |
-| `yolo` (default) | `read`, `write`, `exec` | none | none |
+| Mode | Auto-approves | Normal interactive omp | Headless without a reviewer | Headless with Guardian configured |
+| --- | --- | --- | --- | --- |
+| `write` | `read`, `write` | Ask the human for `exec`. | Block `exec` because no UI can answer. | Guardian reviews `exec`. |
+| `ask` | `read` | Ask the human for `write` and `exec`. | Block `write` and `exec` because no UI can answer. | Guardian reviews `write` and `exec`. |
+| `approve-for-me` | `read` | Guardian reviews `write` and `exec`, replacing the human prompt. | Guardian is explicitly requested; reviewer failure blocks the call. | Guardian reviews `write` and `exec`. |
+| `yolo` (default) | `read`, `write`, `exec` | Execute every tier without ordinary approval. | Execute every tier unattended. | Guardian is normally idle because no escalation exists. |
 
-Read-tier calls are automatic in every mode. **Approve for me** deliberately
-uses the same approval boundary as **Ask**; it changes who reviews write/exec
-escalations, not which calls are considered sensitive.
+“Guardian configured” means an explicit `modelRoles.guardian` is resolvable or
+the authenticated Codex default reviewer is available. Write and Ask retain
+normal omp's human approval semantics in an interactive session. In a headless
+session, the same escalation would otherwise block because print mode, the SDK,
+and CI have no human prompt surface. Routing that escalation to Guardian
+preserves the checkpoint, produces a durable verdict, and fails the individual
+call closed if review cannot complete.
+
+That is materially different from Yolo. Yolo removes the checkpoint and
+automatically executes all three tiers; merely configuring a Guardian model does
+not make Yolo review those calls. **Approve for me** instead uses the same
+write/exec boundary as **Ask** and explicitly chooses Guardian as reviewer on
+interactive and headless surfaces.
 
 `--auto-approve` and `--yolo` force `tools.approvalMode: yolo` for the session.
 

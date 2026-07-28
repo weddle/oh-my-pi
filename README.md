@@ -84,19 +84,30 @@ its own. An allow continues through the existing approved wrapper path,
 including extension vetoes. A denial or reviewer failure blocks only that
 action.
 
-### Modes
+### Approval modes and Guardian
 
-Root sessions have one approval selector:
+The approval mode defines the same authorization boundary used by normal omp.
+Guardian substitutes for the human only at that boundary; it never turns an
+otherwise allowed call into a review.
 
-| Mode | Escalation boundary | Reviewer |
-| --- | --- | --- |
-| `write` | Exec-tier calls | Human interactively; Guardian on a configured headless surface |
-| `ask` | Write- and exec-tier calls | Human interactively; Guardian on a configured headless surface |
-| `approve-for-me` | Write- and exec-tier calls | Guardian everywhere |
-| `yolo` (default) | No ordinary escalation | none |
+| Mode | Calls requiring approval | Normal interactive omp | Headless without a reviewer | Headless with Guardian configured | Difference from `yolo` |
+| --- | --- | --- | --- | --- | --- |
+| `write` | `exec` | Ask the human before shell execution, browser control, agent spawning, and other exec-tier calls. | Block an exec-tier call because no UI can answer the prompt. | Guardian reviews each exec-tier call; reads and ordinary writes remain automatic. | Preserves an execution checkpoint without reviewing routine workspace writes. |
+| `ask` | `write`, `exec` | Ask the human before mutations and execution; reads remain automatic. | Block write- or exec-tier calls because no UI can answer the prompt. | Guardian reviews each write- or exec-tier call. | Preserves the strongest practical approval boundary while still allowing unattended work. |
+| `approve-for-me` | `write`, `exec` | Guardian replaces the human for the same boundary as `ask`. | Guardian is explicitly requested; reviewer failure blocks the call. | Guardian reviews each write- or exec-tier call. | Keeps `ask`-level checkpoints, but delegates them even when a human UI exists. |
+| `yolo` (default) | None | Execute read-, write-, and exec-tier calls without ordinary approval. | Same: execute every tier unattended. | Same: Guardian is not invoked unless a per-tool policy separately forces a prompt. | Removes the approval checkpoint entirely; fastest, but no model review or Guardian verdict audit. |
+
+“Guardian configured” means an explicit `modelRoles.guardian` selection or an
+authenticated Codex default reviewer is available. The reason Write and Ask
+route their otherwise-human prompts to Guardian in headless runs is not to make
+them behave like Yolo: it is to preserve the approval checkpoint when print
+mode, the SDK, or CI has no keyboard at which to ask. Yolo removes that
+checkpoint; Guardian evaluates it, records a verdict, and fails the call closed
+when review cannot complete.
 
 Read-tier calls are automatic in every mode. **Approve for me** uses the same
-boundary as **Ask**, but Guardian handles the prompts. `guardian.subagents`
+boundary as **Ask**, but opts into Guardian on interactive surfaces too.
+`guardian.subagents`
 independently controls new child sessions:
 
 | Value | Child behavior |
@@ -117,7 +128,8 @@ always wins and is never silently replaced:
 
 ```yaml
 tools:
-  approvalMode: yolo
+  # Keep normal writes fast, but review execution instead of running it as yolo.
+  approvalMode: write
 
 guardian:
   subagents: off
@@ -125,6 +137,9 @@ guardian:
 modelRoles:
   guardian: openai-codex/codex-auto-review
 ```
+
+Setting `tools.approvalMode: yolo` instead would auto-approve every tier, so the
+configured Guardian would normally have no escalation to review.
 
 If the implicit Codex reviewer disappears from the catalog, Guardian degrades
 loudly to the primary model. An explicit broken reviewer is never substituted:
