@@ -17,10 +17,9 @@ import { applyProviderGlobalsFromSettings } from "../config/provider-globals";
 import type { SettingPath, SettingValue } from "../config/settings";
 import { settings } from "../config/settings";
 import {
-	GUARDIAN_MODE_OPTIONS,
 	GUARDIAN_SUBAGENTS_OPTIONS,
-	type GuardianMode,
 	type GuardianSubagentsMode,
+	ROOT_APPROVAL_MODE_OPTIONS,
 } from "../config/settings-schema";
 import {
 	clearPluginRootsAndCaches,
@@ -48,6 +47,7 @@ import type { SessionOAuthAccountList } from "../session/agent-session-types";
 import { COMPACT_MODES, parseCompactArgs } from "../session/compact-modes";
 import { resolveResumableSession } from "../session/session-listing";
 import { formatShakeSummary, type ShakeMode } from "../session/shake-types";
+import type { ApprovalMode } from "../tools/approval";
 import type { ComputerTool } from "../tools/computer";
 import { computerExposureMode } from "../tools/computer/exposure";
 import { expandTilde, resolveToCwd } from "../tools/path-utils";
@@ -64,10 +64,10 @@ import { buildContextReportText } from "./helpers/context-report";
 import { formatDuration } from "./helpers/format";
 import {
 	formatGuardianDenialList,
-	formatGuardianModeStatus,
 	formatGuardianSubagentsStatus,
-	isGuardianMode,
+	formatRootApprovalModeStatus,
 	isGuardianSubagentsMode,
+	isRootApprovalMode,
 	reportGuardianDenialSelection,
 } from "./helpers/guardian";
 import { createMarketplaceManager } from "./helpers/marketplace-manager";
@@ -166,18 +166,16 @@ async function applyComputerUseToggle(session: AgentSession, enable: boolean): P
 }
 
 /**
- * Apply a session-scoped guardian mode switch: the runtime-override layer
- * only. Codex parity — the picker mutates session state, `/settings` (which
- * calls `settings.set`) owns the persisted default; a session switch must
- * never call `settings.set`, which would rewrite config.
+ * Apply a session-scoped root approval switch. The runtime-override layer
+ * changes the active session immediately; `/settings` alone owns persistence.
  */
-function applyGuardianMode(session: AgentSession, mode: GuardianMode): void {
-	session.settings.override("guardian.mode", mode);
+function applyRootApprovalMode(session: AgentSession, mode: ApprovalMode): void {
+	session.settings.override("tools.approvalMode", mode);
 }
 
 /**
- * Apply a session-scoped guardian-subagents switch: the runtime-override
- * layer only, same contract as `applyGuardianMode`. Children already running
+ * Apply a session-scoped guardian-subagents switch through the same
+ * runtime-override layer. Children already running
  * keep the settings snapshot `createSubagentSettings` captured at spawn time
  * (`task/executor.ts`); only children spawned after this call see the new
  * value.
@@ -684,24 +682,23 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 	},
 	{
 		name: "guardian",
-		description: "Delegate ordinary tool-approval prompts to the guardian reviewer for this session",
-		acpInputHint: "[auto|off|approve-for-me|status|subagents [off|write|always-ask|status]]",
-		// `subagents` is a nested arm: `parseSubcommand` isolates "subagents" as
-		// the top-level verb, then a second `parseSubcommand` over its `rest`
-		// isolates the child-mode verb — same runtime-override-only contract as
-		// the root arm below, just keyed to `guardian.subagents` instead of
-		// `guardian.mode`.
+		description: "Choose the root approval mode or configure Guardian for subsequently spawned subagents",
+		acpInputHint: "[write|ask|approve-for-me|yolo|status|subagents [off|write|ask|status]]",
 		subcommands: [
-			...GUARDIAN_MODE_OPTIONS.map(option => ({ name: option.value, description: option.description ?? "" })),
-			{ name: "status", description: "Show the current guardian mode for this session" },
+			...ROOT_APPROVAL_MODE_OPTIONS.map(option => ({
+				name: option.value,
+				description: option.description ?? "",
+			})),
+			{ name: "status", description: "Show the active root approval mode for this session" },
 			{
 				name: "subagents",
-				description: "Approve for me on subagents spawned after the switch",
-				usage: "[off|write|always-ask|status]",
+				description: "Configure Guardian for subagents spawned after the switch",
+				usage: "[off|write|ask|status]",
 			},
 		],
 		allowArgs: true,
-		getTuiAutocompleteDescription: runtime => `Guardian: ${runtime.ctx.session.settings.get("guardian.mode")}`,
+		getTuiAutocompleteDescription: runtime =>
+			`Approval mode: ${runtime.ctx.session.settings.get("tools.approvalMode")}`,
 		handle: async (command, runtime) => {
 			const { verb, rest } = parseSubcommand(command.args);
 			if (verb === "subagents") {
@@ -711,7 +708,7 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 					return commandConsumed();
 				}
 				if (!isGuardianSubagentsMode(subVerb)) {
-					return usage("Usage: /guardian subagents [off|write|always-ask|status]", runtime);
+					return usage("Usage: /guardian subagents [off|write|ask|status]", runtime);
 				}
 				applyGuardianSubagentsMode(runtime.session, subVerb);
 				await runtime.output(formatGuardianSubagentsStatus(subVerb));
@@ -719,14 +716,14 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 				return commandConsumed();
 			}
 			if (!verb || verb === "status") {
-				await runtime.output(formatGuardianModeStatus(runtime.session.settings.get("guardian.mode")));
+				await runtime.output(formatRootApprovalModeStatus(runtime.session.settings.get("tools.approvalMode")));
 				return commandConsumed();
 			}
-			if (!isGuardianMode(verb)) {
-				return usage("Usage: /guardian [auto|off|approve-for-me|status|subagents]", runtime);
+			if (!isRootApprovalMode(verb)) {
+				return usage("Usage: /guardian [write|ask|approve-for-me|yolo|status|subagents]", runtime);
 			}
-			applyGuardianMode(runtime.session, verb);
-			await runtime.output(formatGuardianModeStatus(verb));
+			applyRootApprovalMode(runtime.session, verb);
+			await runtime.output(formatRootApprovalModeStatus(verb));
 			await runtime.notifyConfigChanged?.();
 			return commandConsumed();
 		},
@@ -755,7 +752,7 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 					return;
 				}
 				if (!isGuardianSubagentsMode(subVerb)) {
-					ctx.showStatus("Usage: /guardian subagents [off|write|always-ask|status]");
+					ctx.showStatus("Usage: /guardian subagents [off|write|ask|status]");
 					ctx.editor.setText("");
 					return;
 				}
@@ -765,31 +762,31 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 				return;
 			}
 			if (!verb) {
-				const items = GUARDIAN_MODE_OPTIONS.map(option => ({
+				const items = ROOT_APPROVAL_MODE_OPTIONS.map(option => ({
 					label: option.label,
 					description: option.description,
 				}));
-				const choice = await ctx.showHookSelector("Guardian approvals", items);
+				const choice = await ctx.showHookSelector("Approval mode", items);
 				ctx.editor.setText("");
 				if (!choice) return;
-				const selected = GUARDIAN_MODE_OPTIONS.find(option => option.label === choice);
+				const selected = ROOT_APPROVAL_MODE_OPTIONS.find(option => option.label === choice);
 				if (!selected) return;
-				applyGuardianMode(ctx.session, selected.value);
-				ctx.showStatus(formatGuardianModeStatus(selected.value));
+				applyRootApprovalMode(ctx.session, selected.value);
+				ctx.showStatus(formatRootApprovalModeStatus(selected.value));
 				return;
 			}
 			if (verb === "status") {
-				ctx.showStatus(formatGuardianModeStatus(ctx.session.settings.get("guardian.mode")));
+				ctx.showStatus(formatRootApprovalModeStatus(ctx.session.settings.get("tools.approvalMode")));
 				ctx.editor.setText("");
 				return;
 			}
-			if (!isGuardianMode(verb)) {
-				ctx.showStatus("Usage: /guardian [auto|off|approve-for-me|status|subagents]");
+			if (!isRootApprovalMode(verb)) {
+				ctx.showStatus("Usage: /guardian [write|ask|approve-for-me|yolo|status|subagents]");
 				ctx.editor.setText("");
 				return;
 			}
-			applyGuardianMode(ctx.session, verb);
-			ctx.showStatus(formatGuardianModeStatus(verb));
+			applyRootApprovalMode(ctx.session, verb);
+			ctx.showStatus(formatRootApprovalModeStatus(verb));
 			ctx.editor.setText("");
 		},
 	},

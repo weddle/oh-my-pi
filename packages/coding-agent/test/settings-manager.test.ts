@@ -1376,32 +1376,32 @@ describe("Settings", () => {
 		});
 	});
 
-	describe("guardian.mode", () => {
-		it("defaults to auto and never writes to disk from a runtime override — only settings.set (/settings) persists", async () => {
+	describe("tools.approvalMode", () => {
+		it("defaults to yolo and only settings.set persists a mode switch", async () => {
 			const configuredSettings = await Settings.init({ cwd: projectDir, agentDir });
-			expect(configuredSettings.get("guardian.mode")).toBe("auto");
+			expect(configuredSettings.get("tools.approvalMode")).toBe("yolo");
 
-			configuredSettings.override("guardian.mode", "approve-for-me");
-			expect(configuredSettings.get("guardian.mode")).toBe("approve-for-me");
+			configuredSettings.override("tools.approvalMode", "approve-for-me");
+			expect(configuredSettings.get("tools.approvalMode")).toBe("approve-for-me");
 			await configuredSettings.flush();
-			expect((await readSettings()).guardian).toBeUndefined();
+			expect((await readSettings()).tools).toBeUndefined();
 
-			configuredSettings.clearOverride("guardian.mode");
-			expect(configuredSettings.get("guardian.mode")).toBe("auto");
+			configuredSettings.clearOverride("tools.approvalMode");
+			expect(configuredSettings.get("tools.approvalMode")).toBe("yolo");
 
-			configuredSettings.set("guardian.mode", "off");
-			expect(configuredSettings.get("guardian.mode")).toBe("off");
+			configuredSettings.set("tools.approvalMode", "ask");
+			expect(configuredSettings.get("tools.approvalMode")).toBe("ask");
 			await configuredSettings.flush();
-			expect((await readSettings()).guardian).toEqual({ mode: "off" });
+			expect((await readSettings()).tools).toEqual({ approvalMode: "ask" });
 		});
 
-		it("survives a fresh reload once persisted via settings.set", async () => {
+		it("persists approve-for-me across a fresh reload", async () => {
 			const first = await Settings.init({ cwd: projectDir, agentDir });
-			first.set("guardian.mode", "approve-for-me");
+			first.set("tools.approvalMode", "approve-for-me");
 			await first.flush();
 
 			const reloaded = await Settings.init({ cwd: projectDir, agentDir });
-			expect(reloaded.get("guardian.mode")).toBe("approve-for-me");
+			expect(reloaded.get("tools.approvalMode")).toBe("approve-for-me");
 		});
 	});
 
@@ -1418,10 +1418,10 @@ describe("Settings", () => {
 			configuredSettings.clearOverride("guardian.subagents");
 			expect(configuredSettings.get("guardian.subagents")).toBe("off");
 
-			configuredSettings.set("guardian.subagents", "always-ask");
-			expect(configuredSettings.get("guardian.subagents")).toBe("always-ask");
+			configuredSettings.set("guardian.subagents", "ask");
+			expect(configuredSettings.get("guardian.subagents")).toBe("ask");
 			await configuredSettings.flush();
-			expect((await readSettings()).guardian).toEqual({ subagents: "always-ask" });
+			expect((await readSettings()).guardian).toEqual({ subagents: "ask" });
 		});
 
 		it("survives a fresh reload once persisted via settings.set", async () => {
@@ -1433,16 +1433,16 @@ describe("Settings", () => {
 			expect(reloaded.get("guardian.subagents")).toBe("write");
 		});
 
-		it("stays independent from guardian.mode: each keeps its own default and its own override", async () => {
+		it("stays independent from the root approval mode", async () => {
 			const configuredSettings = await Settings.init({ cwd: projectDir, agentDir });
 
-			configuredSettings.override("guardian.mode", "approve-for-me");
+			configuredSettings.override("tools.approvalMode", "approve-for-me");
 			configuredSettings.override("guardian.subagents", "write");
-			expect(configuredSettings.get("guardian.mode")).toBe("approve-for-me");
+			expect(configuredSettings.get("tools.approvalMode")).toBe("approve-for-me");
 			expect(configuredSettings.get("guardian.subagents")).toBe("write");
 
-			configuredSettings.clearOverride("guardian.mode");
-			expect(configuredSettings.get("guardian.mode")).toBe("auto");
+			configuredSettings.clearOverride("tools.approvalMode");
+			expect(configuredSettings.get("tools.approvalMode")).toBe("yolo");
 			expect(configuredSettings.get("guardian.subagents")).toBe("write");
 
 			configuredSettings.clearOverride("guardian.subagents");

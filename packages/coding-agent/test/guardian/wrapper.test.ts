@@ -41,7 +41,7 @@ function createHarness(
 		outcome?: GuardianOutcome;
 		reviewError?: Error;
 		userPolicies?: Record<string, unknown>;
-		approvalMode?: "always-ask" | "write" | "yolo";
+		approvalMode?: "ask" | "approve-for-me" | "write" | "yolo";
 		extensionVeto?: boolean;
 	} = {},
 ) {
@@ -93,7 +93,7 @@ function createHarness(
 	const guardian = { isEnabledForSurface, review } as unknown as GuardianGate;
 	const settings = {
 		get: (path: string) => {
-			if (path === "tools.approvalMode") return options.approvalMode ?? "always-ask";
+			if (path === "tools.approvalMode") return options.approvalMode ?? "ask";
 			if (path === "tools.approval") return options.userPolicies ?? {};
 			return undefined;
 		},
@@ -219,8 +219,8 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 		expect(harness.execute).toHaveBeenCalledTimes(4);
 	});
 
-	it("brackets a guardian allow with approval events and skips the human prompt", async () => {
-		const harness = createHarness({ outcome: ALLOW });
+	it("routes approve-for-me through Guardian and skips the human prompt", async () => {
+		const harness = createHarness({ approvalMode: "approve-for-me", outcome: ALLOW });
 
 		const signal = new AbortController().signal;
 		await harness.wrapper.execute(
@@ -235,7 +235,7 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 			toolName: "dangerous_tool",
 			resolvedArgs: { command: "deploy --dry-run" },
 			escalationReason: "requires elevated authorization",
-			approvalMode: "always-ask",
+			approvalMode: "approve-for-me",
 			signal,
 		});
 

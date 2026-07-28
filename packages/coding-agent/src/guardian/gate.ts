@@ -226,25 +226,21 @@ export class GuardianGate {
 	/**
 	 * Whether this surface delegates ordinary approval escalations right now.
 	 *
-	 * Settings are intentionally read for every approval call: `/guardian`
-	 * changes the runtime override layer, so caching this decision would leave a
-	 * running session on its old reviewer mode.
+	 * Settings are read for every call so `/guardian` mode changes take effect
+	 * immediately. Root `approve-for-me` is a complete approval mode: it creates
+	 * the same write/exec prompts as `ask` and routes them here. Read-tier calls
+	 * remain automatic. Other interactive root modes keep the human reviewer.
 	 *
-	 * Root and child scope are independent axes. A subagent surface (`isSubagent`)
-	 * is keyed to its own `guardian.subagents` — carried into the child's
-	 * settings snapshot unchanged by `createSubagentSettings`
-	 * (`task/executor.ts`), which stamps only the derived `tools.approvalMode`
-	 * and `guardian.mode` from it. `off` is the only value that disables
-	 * delegation; `write` and `always-ask` both delegate, with the "when" axis
-	 * already encoded in the child's own `tools.approvalMode`. Root surfaces
-	 * keep the existing `guardian.mode` tri-state, unrelated to subagent status.
+	 * Headless roots retain the internal `guardian.mode: auto` fallback for
+	 * automation when Write or Ask produces a prompt. Subagents remain an
+	 * independent axis keyed by `guardian.subagents`; their own approval mode
+	 * determines which tiers escalate.
 	 */
 	isEnabledForSurface(hasUI: boolean): boolean {
 		const { modelRegistry, settings } = this.#deps;
 		if (this.#deps.isSubagent) return settings.get("guardian.subagents") !== "off";
-		const mode = settings.get("guardian.mode");
-		if (mode === "off") return false;
-		if (mode === "approve-for-me") return true;
+		if (settings.get("tools.approvalMode") === "approve-for-me") return true;
+		if (settings.get("guardian.mode") === "off") return false;
 		if (hasUI) return false;
 		if (settings.getModelRole("guardian") !== undefined) return true;
 		return modelRegistry.getAvailable().some(model => model.provider === "openai-codex");

@@ -95,10 +95,10 @@ describe("tools.approvalMode setting", () => {
 		expect(textOf(result)).toContain("ok");
 	});
 
-	it("always-ask mode rejects exec tools when no UI is available", async () => {
-		const settings = approvalSettings({ "tools.approvalMode": "always-ask" });
+	it("ask mode rejects exec tools when no UI is available", async () => {
+		const settings = approvalSettings({ "tools.approvalMode": "ask" });
 		await expect(
-			bashTool().execute("always-ask", { command: "echo blocked" }, undefined, undefined, {
+			bashTool().execute("ask", { command: "echo blocked" }, undefined, undefined, {
 				settings,
 			} as AgentToolContext),
 		).rejects.toThrow(/requires approval but no interactive UI available/);
@@ -106,10 +106,10 @@ describe("tools.approvalMode setting", () => {
 
 	it("per-tool allow overrides are honored in every mode", async () => {
 		const settings = approvalSettings({
-			"tools.approvalMode": "always-ask",
+			"tools.approvalMode": "ask",
 			"tools.approval": { bash: "allow" },
 		});
-		const result = await bashTool().execute("always-ask-allow", { command: "echo allowed" }, undefined, undefined, {
+		const result = await bashTool().execute("ask-allow", { command: "echo allowed" }, undefined, undefined, {
 			settings,
 		} as AgentToolContext);
 		expect(textOf(result)).toContain("allowed");
@@ -157,7 +157,7 @@ describe("tools.approvalMode setting", () => {
 	});
 
 	it("CLI --auto-approve forces yolo mode for non-overriding tool calls", async () => {
-		const settings = approvalSettings({ "tools.approvalMode": "always-ask" });
+		const settings = approvalSettings({ "tools.approvalMode": "ask" });
 		const result = await bashTool().execute("cli-override", { command: "echo override" }, undefined, undefined, {
 			settings,
 			autoApprove: true,
@@ -166,7 +166,7 @@ describe("tools.approvalMode setting", () => {
 	});
 
 	it("CLI --auto-approve also bypasses safety-override patterns", async () => {
-		const settings = approvalSettings({ "tools.approvalMode": "always-ask" });
+		const settings = approvalSettings({ "tools.approvalMode": "ask" });
 		const result = await bashTool().execute(
 			"cli-critical",
 			{ command: "rm -f /tmp/bun-fake-timer-probe.test.ts" },
@@ -182,8 +182,8 @@ describe("tools.approvalMode setting", () => {
 
 	it("xd:// dispatch approval (xdevApproved) suppresses the tier-only re-prompt", async () => {
 		// The write tool's outer gate already prompted at the device tool's tier;
-		// without the flag this exact call rejects (see the always-ask test above).
-		const settings = approvalSettings({ "tools.approvalMode": "always-ask" });
+		// without the flag this exact call rejects (see the ask-mode test above).
+		const settings = approvalSettings({ "tools.approvalMode": "ask" });
 		const result = await bashTool().execute("xdev-tier", { command: "echo dispatched" }, undefined, undefined, {
 			settings,
 			xdevApproved: true,
@@ -193,7 +193,7 @@ describe("tools.approvalMode setting", () => {
 
 	it("xdevApproved does not bypass explicit per-tool prompt or deny policies", async () => {
 		const promptSettings = approvalSettings({
-			"tools.approvalMode": "always-ask",
+			"tools.approvalMode": "ask",
 			"tools.approval": { bash: "prompt" },
 		});
 		await expect(
@@ -204,7 +204,7 @@ describe("tools.approvalMode setting", () => {
 		).rejects.toThrow(/requires approval but no interactive UI available/);
 
 		const denySettings = approvalSettings({
-			"tools.approvalMode": "always-ask",
+			"tools.approvalMode": "ask",
 			"tools.approval": { bash: "deny" },
 		});
 		await expect(

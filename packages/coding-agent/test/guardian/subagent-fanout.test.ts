@@ -176,8 +176,8 @@ afterEach(() => {
 });
 
 describe("createSubagentSettings off — legacy yolo", () => {
-	it("stamps yolo and never enables the child's own guardian, byte-for-behavior with pre-Step-4 subagents", () => {
-		const parent = Settings.isolated({ "guardian.subagents": "off", "guardian.mode": "approve-for-me" });
+	it("stamps yolo and keeps the child's Guardian disabled even when the parent uses approve-for-me", () => {
+		const parent = Settings.isolated({ "guardian.subagents": "off", "tools.approvalMode": "approve-for-me" });
 		const child = createSubagentSettings(parent);
 
 		expect(child.get("tools.approvalMode")).toBe("yolo");
@@ -188,11 +188,10 @@ describe("createSubagentSettings off — legacy yolo", () => {
 });
 
 describe("createSubagentSettings write — real child approval mode", () => {
-	it("stamps write + approve-for-me and denies an exec-tier call through the child's own gate and audit", async () => {
+	it("stamps write and denies an exec-tier call through the child's own gate and audit", async () => {
 		const parent = Settings.isolated({ "guardian.subagents": "write" });
 		const child = createSubagentSettings(parent);
 		expect(child.get("tools.approvalMode")).toBe("write");
-		expect(child.get("guardian.mode")).toBe("approve-for-me");
 
 		const h = buildAgentGate(child, true, [AUTO_REVIEW_MODEL, PRIMARY_MODEL]);
 		expect(h.gate.isEnabledForSurface(false)).toBe(true);
@@ -206,7 +205,7 @@ describe("createSubagentSettings write — real child approval mode", () => {
 	});
 
 	it("trips the breaker on the third consecutive denial and aborts only this child", async () => {
-		const parent = Settings.isolated({ "guardian.subagents": "always-ask" });
+		const parent = Settings.isolated({ "guardian.subagents": "ask" });
 		const child = createSubagentSettings(parent);
 		const h = buildAgentGate(child, true, [AUTO_REVIEW_MODEL, PRIMARY_MODEL]);
 		scriptCompletions([verdictMessage("deny"), verdictMessage("deny"), verdictMessage("deny")]);
@@ -235,7 +234,6 @@ describe("createSubagentSettings nested inheritance", () => {
 
 		expect(grandchild.get("guardian.subagents")).toBe("write");
 		expect(grandchild.get("tools.approvalMode")).toBe("write");
-		expect(grandchild.get("guardian.mode")).toBe("approve-for-me");
 		expect(grandchild.getModelRole("guardian")).toBe("openai/reviewer-explicit");
 
 		const h = buildAgentGate(grandchild, true, [EXPLICIT_MODEL, PRIMARY_MODEL]);
@@ -244,10 +242,9 @@ describe("createSubagentSettings nested inheritance", () => {
 
 	it("lets an explicit createSubagentSettings override win over the guardian.subagents-derived stamp", () => {
 		const parent = Settings.isolated({ "guardian.subagents": "write" });
-		const child = createSubagentSettings(parent, { "tools.approvalMode": "always-ask" });
+		const child = createSubagentSettings(parent, { "tools.approvalMode": "ask" });
 
-		expect(child.get("tools.approvalMode")).toBe("always-ask");
-		expect(child.get("guardian.mode")).toBe("approve-for-me");
+		expect(child.get("tools.approvalMode")).toBe("ask");
 	});
 });
 
@@ -260,7 +257,6 @@ describe("createSubagentSettings with an explicit broken reviewer", () => {
 		const child = createSubagentSettings(parent);
 		// The broken role never demotes the child back to yolo.
 		expect(child.get("tools.approvalMode")).toBe("write");
-		expect(child.get("guardian.mode")).toBe("approve-for-me");
 
 		const h = buildAgentGate(child, true, [PRIMARY_MODEL]);
 		scriptCompletions([]);

@@ -4,7 +4,7 @@
 
 ### Added
 
-- Added the opt-in Guardian automatic approval reviewer for root and headless sessions, including live `/guardian` mode switching, visible allow and degradation cards, durable verdict audits, exact-action `/auto-review` appeals, Codex-parity denial breakers, and independent inherited `guardian.subagents` controls.
+- Added the Guardian automatic approval reviewer with a unified root **Write / Ask / Approve for me / Yolo** selector across `/settings`, `/guardian`, and `--approval-mode`; **Approve for me** uses Ask's write/exec boundary with Guardian as reviewer. Includes headless auto-review, visible allow and degradation cards, durable verdict audits, exact-action `/auto-review` appeals, Codex-parity denial breakers, and independent inherited `guardian.subagents` controls.
 
 ### Changed
 

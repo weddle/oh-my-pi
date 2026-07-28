@@ -1143,7 +1143,7 @@ export class EventController {
 		// the UI looking idle while the session keeps streaming (#3857).
 		this.#ensureWorkingLoaderWhileStreaming();
 		// Return to `working` only when the LAST outstanding user-blocking prompt
-		// resolves: with queued approval prompts (always-ask/write), the first tool
+		// resolves: with queued approval prompts (ask/write), the first tool
 		// to finish must not clear the attention signal while another prompt still
 		// waits. `ask` ids are in the set too (added at tool_execution_start), so
 		// the delete also covers them without leaking ids until turn end.

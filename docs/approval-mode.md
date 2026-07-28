@@ -10,51 +10,48 @@ Tool approval has two independent inputs:
 
 Tools without an `approval` declaration are treated as `exec`. This is the safe default for unknown custom tools. MCP server tools declare `write`.
 
-## Modes
+## Root modes
 
-Configure with `tools.approvalMode`:
+Configure `tools.approvalMode` in `/settings`, select it with `/guardian`, or
+pass `--approval-mode` for one process:
 
-| Mode             | Auto-approves           | Prompts for     |
-| ---------------- | ----------------------- | --------------- |
-| `always-ask`     | `read`                  | `write`, `exec` |
-| `write`          | `read`, `write`         | `exec`          |
-| `yolo` (default) | `read`, `write`, `exec` | none            |
+| Mode | Auto-approves | Escalates | Reviewer |
+| --- | --- | --- | --- |
+| `write` | `read`, `write` | `exec` | Human in an interactive UI; Guardian on a configured headless surface |
+| `ask` | `read` | `write`, `exec` | Human in an interactive UI; Guardian on a configured headless surface |
+| `approve-for-me` | `read` | `write`, `exec` | Guardian on every root surface |
+| `yolo` (default) | `read`, `write`, `exec` | none | none |
+
+Read-tier calls are automatic in every mode. **Approve for me** deliberately
+uses the same approval boundary as **Ask**; it changes who reviews write/exec
+escalations, not which calls are considered sensitive.
 
 `--auto-approve` and `--yolo` force `tools.approvalMode: yolo` for the session.
 
 ## Guardian automatic review
 
-Guardian adds a second approval axis. The mode and `tools.approval.<tool>` policy
-still decide **when** a call needs authorization; Guardian can decide **who**
-reviews that escalation. It makes one schema-validated model call from the
-existing outer tool wrapper. An allow continues the normal approved path, while
-a denial or reviewer failure returns a blocking tool error.
+Guardian makes one schema-validated model call from the existing outer tool
+wrapper. An allow continues the normal approved path; a denial or reviewer
+failure returns a blocking tool error. It never runs for a call already allowed
+by the active mode or `tools.approval.<tool>`.
 
-Guardian is opt-in for interactive sessions and automatically available to
-configured headless sessions:
+There is one user-facing root selector, not a separate Guardian toggle:
 
-```yaml
-guardian:
-  mode: auto
-  subagents: off
+- `/settings` persists **Write**, **Ask**, **Approve for me**, or **Yolo**.
+- `/guardian` opens the same four-choice picker and changes only the running
+  session.
+- `/guardian status` reports that same active root approval mode.
 
-modelRoles:
-  guardian: openai-codex/codex-auto-review
-```
+Selecting **Approve for me** takes effect immediately. A Guardian allow replaces
+the human prompt for that call and adds a visible `Auto-reviewer approved ...
+this time` transcript card.
 
-`guardian.mode` controls root sessions:
-
-| Value | Interactive UI | Print, SDK, CI, or other headless surface |
-| --- | --- | --- |
-| `auto` (default) | Keep the existing human prompt. | Use Guardian when `modelRoles.guardian` is set or authenticated Codex is available; otherwise preserve existing behavior. |
-| `off` | Keep the existing human prompt. | Disable Guardian. |
-| `approve-for-me` | Delegate ordinary escalations to Guardian. | Delegate ordinary escalations to Guardian. |
-
-In the TUI, `/guardian` changes the running session only; it does not rewrite
-the config default. Selecting **Approve for me** takes effect immediately. A
-Guardian allow replaces the human prompt for that call and adds a visible
-`Auto-reviewer approved ... this time` transcript card. `/guardian status`
-shows the current root and subagent modes.
+Headless Write/Ask sessions automatically delegate an escalation when
+`modelRoles.guardian` is configured or authenticated Codex is available. This
+keeps print mode, the SDK, and CI usable without adding a second root control.
+The internal advanced setting `guardian.mode: off` disables only this implicit
+headless fallback; explicit `tools.approvalMode: approve-for-me` still means
+Guardian.
 
 The default reviewer is `openai-codex/codex-auto-review`. Override it with a
 qualified model selector:
@@ -76,7 +73,7 @@ session.
 
 | State | Behavior |
 | --- | --- |
-| `auto`, no explicit Guardian role, no authenticated Codex | Guardian is not configured; existing approval behavior is unchanged. |
+| Headless Write/Ask, no explicit Guardian role, no authenticated Codex | No reviewer is configured; the approval remains blocked because no interactive UI exists. |
 | Default reviewer cannot be resolved | Continue review with the session's primary model; show and persist a degradation notice. |
 | Explicit `modelRoles.guardian` cannot be resolved | Block that action with a `no-model` reviewer error; do not substitute another model. |
 | Missing API key, timeout, provider error, or malformed verdict | Block that action as reviewer unavailable; the primary turn may choose another action. |
@@ -129,16 +126,15 @@ only from supplied evidence.
 | --- | --- |
 | `off` (default) | Preserve legacy `yolo` subagent behavior. |
 | `write` | Auto-approve `read`/`write`; send `exec` escalations to the child's Guardian. |
-| `always-ask` | Auto-approve `read`; send `write` and `exec` escalations to the child's Guardian. |
+| `ask` | Auto-approve `read`; send `write` and `exec` escalations to the child's Guardian. |
 
-`/guardian subagents <off|write|always-ask>` changes this setting for children
-created later in the running session, through the same session-only
-runtime-override layer as the root `/guardian` switch above — it never rewrites
-the config default. Config (global or project) sets `guardian.subagents` for new
-sessions; `/settings` edits that default persistently. Each child gets its own
-gate, audit trail, appeal state, and denial breaker. The settings snapshot,
-including `modelRoles.guardian`, propagates to children and grandchildren;
-verdicts remain in each agent's own JSONL.
+`/guardian subagents <off|write|ask>` changes this setting for children created
+later in the running session. It never changes the root approval mode or rewrites
+the persisted default. Config sets `guardian.subagents` for new sessions;
+`/settings` edits that default persistently. Each child gets its own gate, audit
+trail, appeal state, and denial breaker. The settings snapshot, including
+`modelRoles.guardian`, propagates to children and grandchildren; verdicts remain
+in each agent's own JSONL.
 
 ## User overrides
 

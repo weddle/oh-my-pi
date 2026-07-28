@@ -31,6 +31,7 @@
  */
 
 import type { ConfiguredThinkingLevel } from "../thinking";
+import { APPROVAL_MODE_VALUES, type ApprovalMode } from "../tools/approval";
 import type { Args } from "./args";
 import { CliUsageError } from "./usage-error";
 
@@ -219,12 +220,12 @@ export const STRING_SETTERS: Record<string, StringSetter> = {
 		result.skills = value.split(",").map(s => s.trim());
 	},
 	"--approval-mode": (result, value, deps) => {
-		if (value === "always-ask" || value === "write" || value === "yolo") {
-			result.approvalMode = value;
+		if ((APPROVAL_MODE_VALUES as readonly string[]).includes(value)) {
+			result.approvalMode = value as ApprovalMode;
 		} else {
 			deps.logger.warn("Invalid value passed to --approval-mode", {
 				value,
-				validValues: ["always-ask", "write", "yolo"],
+				validValues: APPROVAL_MODE_VALUES,
 			});
 		}
 	},

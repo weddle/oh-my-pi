@@ -5,24 +5,23 @@
  * each other.
  */
 import {
-	GUARDIAN_MODE_OPTIONS,
-	GUARDIAN_MODE_VALUES,
 	GUARDIAN_SUBAGENTS_OPTIONS,
 	GUARDIAN_SUBAGENTS_VALUES,
-	type GuardianMode,
 	type GuardianSubagentsMode,
+	ROOT_APPROVAL_MODE_OPTIONS,
 } from "../../config/settings-schema";
 import type { GuardianDeniedAction } from "../../guardian/types";
+import { APPROVAL_MODE_VALUES, type ApprovalMode } from "../../tools/approval";
 
-/** Narrow a lowercased `/guardian` verb to a valid `guardian.mode` value. */
-export function isGuardianMode(value: string): value is GuardianMode {
-	return (GUARDIAN_MODE_VALUES as readonly string[]).includes(value);
+/** Narrow a lowercased `/guardian` verb to a root approval-mode value. */
+export function isRootApprovalMode(value: string): value is ApprovalMode {
+	return (APPROVAL_MODE_VALUES as readonly string[]).includes(value);
 }
 
-/** `label — description` for a mode, read from the settings schema so status output and the `/settings` submenu never say different things. */
-export function formatGuardianModeStatus(mode: GuardianMode): string {
-	const option = GUARDIAN_MODE_OPTIONS.find(candidate => candidate.value === mode);
-	return option ? `Guardian approvals: ${option.label} — ${option.description}` : `Guardian approvals: ${mode}`;
+/** `label — description` from the unified root approval selector. */
+export function formatRootApprovalModeStatus(mode: ApprovalMode): string {
+	const option = ROOT_APPROVAL_MODE_OPTIONS.find(candidate => candidate.value === mode);
+	return option ? `Approval mode: ${option.label} — ${option.description}` : `Approval mode: ${mode}`;
 }
 
 /** Narrow a lowercased `/guardian subagents` verb to a valid `guardian.subagents` value. */

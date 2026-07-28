@@ -1755,7 +1755,7 @@ describe("ExtensionRunner", () => {
 				isIdle: () => true,
 				hasQueuedMessages: () => false,
 				abort: () => {},
-				settings: { get: (key: string) => (key === "tools.approvalMode" ? "always-ask" : {}) } as never,
+				settings: { get: (key: string) => (key === "tools.approvalMode" ? "ask" : {}) } as never,
 			});
 
 			expect(events).toEqual([
@@ -1809,7 +1809,7 @@ describe("ExtensionRunner", () => {
 					isIdle: () => true,
 					hasQueuedMessages: () => false,
 					abort: () => {},
-					settings: { get: (key: string) => (key === "tools.approvalMode" ? "always-ask" : {}) } as never,
+					settings: { get: (key: string) => (key === "tools.approvalMode" ? "ask" : {}) } as never,
 				}),
 			).rejects.toThrow("Tool call denied by user: dangerous_tool");
 
@@ -1860,7 +1860,7 @@ describe("ExtensionRunner", () => {
 					isIdle: () => true,
 					hasQueuedMessages: () => false,
 					abort: () => {},
-					settings: { get: (key: string) => (key === "tools.approvalMode" ? "always-ask" : {}) } as never,
+					settings: { get: (key: string) => (key === "tools.approvalMode" ? "ask" : {}) } as never,
 				}),
 			).rejects.toThrow("dialog aborted");
 
@@ -1907,7 +1907,7 @@ describe("ExtensionRunner", () => {
 			const wrapper = new ExtensionToolWrapper(approvalTool, runner);
 			await expect(
 				(wrapper as ExtensionToolWrapper<any>).execute("call-partial-context", {}, undefined, undefined, {
-					settings: { get: (key: string) => (key === "tools.approvalMode" ? "always-ask" : {}) },
+					settings: { get: (key: string) => (key === "tools.approvalMode" ? "ask" : {}) },
 				} as never),
 			).rejects.toThrow('Tool "dangerous_tool" requires approval but no interactive UI available.');
 

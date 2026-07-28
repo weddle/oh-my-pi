@@ -151,28 +151,38 @@ describe("settings layout", () => {
 		});
 	});
 
-	it("exposes guardian.mode as an Approvals submenu with the codex-parity labels", () => {
-		const def = getSettingsForTab("interaction").find(def => def.path === "guardian.mode");
+	it("exposes one four-choice root approval submenu and hides the internal Guardian fallback", () => {
+		const def = getSettingsForTab("interaction").find(def => def.path === "tools.approvalMode");
 
 		expect(def?.type).toBe("submenu");
-		if (def?.type !== "submenu") throw new Error("guardian.mode should render as a submenu");
+		if (def?.type !== "submenu") throw new Error("tools.approvalMode should render as a submenu");
 		expect(def.group).toBe("Approvals");
-		expect(def.label).toBe("Guardian approvals");
-		expect(SETTINGS_SCHEMA["guardian.mode"].default).toBe("auto");
-		expect(SETTINGS_SCHEMA["guardian.mode"].values).toEqual(["auto", "off", "approve-for-me"]);
+		expect(def.label).toBe("Approval mode");
+		expect(SETTINGS_SCHEMA["tools.approvalMode"].default).toBe("yolo");
+		expect(SETTINGS_SCHEMA["tools.approvalMode"].values).toEqual(["write", "ask", "approve-for-me", "yolo"]);
 		expect(def.options).toEqual([
 			{
-				value: "auto",
-				label: "Auto (headless only)",
-				description: "Use a configured guardian when no interactive UI exists; ask the human when present.",
+				value: "write",
+				label: "Write",
+				description: "Allow reads and ordinary writes; ask the human before exec-tier calls.",
 			},
-			{ value: "off", label: "Off", description: "Never delegate root approvals to a guardian." },
+			{
+				value: "ask",
+				label: "Ask",
+				description: "Allow reads; ask the human before write- and exec-tier calls.",
+			},
 			{
 				value: "approve-for-me",
 				label: "Approve for me",
-				description: "Delegate ordinary approval prompts to the guardian on every root surface.",
+				description: "Allow reads; have Guardian review write- and exec-tier calls.",
+			},
+			{
+				value: "yolo",
+				label: "Yolo",
+				description: "Allow read-, write-, and exec-tier calls without ordinary approval.",
 			},
 		]);
+		expect(getSettingsForTab("interaction").find(def => def.path === "guardian.mode")).toBeUndefined();
 	});
 
 	it("exposes guardian.subagents as an independent Approvals submenu, default off", () => {
@@ -183,7 +193,7 @@ describe("settings layout", () => {
 		expect(def.group).toBe("Approvals");
 		expect(def.label).toBe("Approve for me on subagents");
 		expect(SETTINGS_SCHEMA["guardian.subagents"].default).toBe("off");
-		expect(SETTINGS_SCHEMA["guardian.subagents"].values).toEqual(["off", "write", "always-ask"]);
+		expect(SETTINGS_SCHEMA["guardian.subagents"].values).toEqual(["off", "write", "ask"]);
 		expect(def.options).toEqual([
 			{
 				value: "off",
@@ -194,16 +204,14 @@ describe("settings layout", () => {
 				value: "write",
 				label: "Write (recommended)",
 				description:
-					"Subagents run at the write approval tier with the guardian reviewing every escalation: exec-tier calls such as bash, eval, browser, and task are reviewed while ordinary writes stay fast.",
+					"Guardian reviews exec-tier child calls such as bash, eval, browser, and task while ordinary writes stay fast.",
 			},
 			{
-				value: "always-ask",
-				label: "Always ask",
-				description:
-					"Subagents run at the always-ask approval tier with the guardian reviewing every escalation, including ordinary write-tier calls.",
+				value: "ask",
+				label: "Ask",
+				description: "Guardian reviews write- and exec-tier child calls; read-tier calls remain automatic.",
 			},
 		]);
-		// Independent axis from guardian.mode: `off` here is not `guardian.mode`'s `off`.
 		expect(SETTINGS_SCHEMA["guardian.mode"].default).toBe("auto");
 	});
 });

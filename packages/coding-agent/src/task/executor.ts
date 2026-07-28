@@ -838,21 +838,12 @@ export function createSubagentSettings(
 		// owner job outlives the run, so worktree capture/cleanup stays
 		// race-free (previously both were force-disabled here).
 
-		// Subagents run headless — there is no UI to confirm prompts against, so
-		// `guardian.subagents` is the authorization boundary instead of the
-		// parent task approval. `off` is the legacy-yolo arm: every tier
-		// auto-approves, exactly as before this setting existed, for users who
-		// have not opted in. Any other value picks that tier as the child's own
-		// `tools.approvalMode` and turns on `guardian.mode: approve-for-me` for
-		// this child, so its own `GuardianGate.isEnabledForSurface` delegates
-		// escalations to a real reviewer instead of running unattended. User
-		// `tools.approval` policies still apply in both arms.
-		...(subagentGuardianMode === "off"
-			? { "tools.approvalMode": "yolo" }
-			: {
-					"tools.approvalMode": subagentGuardianMode,
-					"guardian.mode": "approve-for-me",
-				}),
+		// Subagents run headlessly, so `guardian.subagents` supplies their
+		// independent approval boundary. `off` preserves legacy yolo behavior;
+		// the other values become the child's own approval mode, and the
+		// subagent branch in GuardianGate delegates every resulting escalation.
+		// User `tools.approval` policies still apply in both arms.
+		"tools.approvalMode": subagentGuardianMode === "off" ? "yolo" : subagentGuardianMode,
 		...overrides,
 	});
 }

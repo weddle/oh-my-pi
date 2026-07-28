@@ -264,28 +264,28 @@ afterEach(async () => {
 });
 
 describe("guardian enablement on a live session", () => {
-	it("follows guardian.mode changes on one running session", async () => {
+	it("follows root approval-mode changes on one running session", async () => {
 		const h = await harness();
 
-		// Default `auto`: the human stays the reviewer wherever a UI exists.
+		// Default yolo has no ordinary escalation to delegate; the gate's
+		// headless auto fallback remains armed for explicit prompt policies.
 		expect(h.gate.isEnabledForSurface(true)).toBe(false);
 		expect(h.gate.isEnabledForSurface(false)).toBe(true);
 
-		// `/guardian approve-for-me` writes only the runtime-override layer.
-		h.settings.override("guardian.mode", "approve-for-me");
+		h.settings.override("tools.approvalMode", "approve-for-me");
 		expect(h.gate.isEnabledForSurface(true)).toBe(true);
+		expect(h.gate.isEnabledForSurface(false)).toBe(true);
+
+		h.settings.override("tools.approvalMode", "ask");
+		expect(h.gate.isEnabledForSurface(true)).toBe(false);
 		expect(h.gate.isEnabledForSurface(false)).toBe(true);
 
 		h.settings.override("guardian.mode", "off");
 		expect(h.gate.isEnabledForSurface(true)).toBe(false);
 		expect(h.gate.isEnabledForSurface(false)).toBe(false);
 
-		// Dropping the session override returns to the configured default, which
-		// the switch never rewrote.
-		h.settings.clearOverride("guardian.mode");
-		expect(h.gate.isEnabledForSurface(true)).toBe(false);
-		expect(h.gate.isEnabledForSurface(false)).toBe(true);
-		expect(h.settings.get("guardian.mode")).toBe("auto");
+		h.settings.clearOverride("tools.approvalMode");
+		expect(h.settings.get("tools.approvalMode")).toBe("yolo");
 	});
 
 	it("leaves headless auto off with no Codex auth and no explicit reviewer role", async () => {

@@ -86,19 +86,24 @@ action.
 
 ### Modes
 
-| Setting | Interactive sessions | Headless, SDK, print, and CI |
-| --- | --- | --- |
-| `guardian.mode: auto` (default) | Keep the human approval prompt. | Use Guardian when an explicit reviewer is configured or authenticated Codex is available; if neither is true, preserve existing behavior. |
-| `guardian.mode: off` | Disable Guardian. | Disable Guardian. |
-| `guardian.mode: approve-for-me` | Replace ordinary human approval prompts with Guardian review. | Use Guardian. |
+Root sessions have one approval selector:
 
-`guardian.subagents` independently controls new child sessions:
+| Mode | Escalation boundary | Reviewer |
+| --- | --- | --- |
+| `write` | Exec-tier calls | Human interactively; Guardian on a configured headless surface |
+| `ask` | Write- and exec-tier calls | Human interactively; Guardian on a configured headless surface |
+| `approve-for-me` | Write- and exec-tier calls | Guardian everywhere |
+| `yolo` (default) | No ordinary escalation | none |
+
+Read-tier calls are automatic in every mode. **Approve for me** uses the same
+boundary as **Ask**, but Guardian handles the prompts. `guardian.subagents`
+independently controls new child sessions:
 
 | Value | Child behavior |
 | --- | --- |
 | `off` (default) | Preserve omp's legacy unattended `yolo` behavior. |
 | `write` | Review exec-tier calls such as `bash`, `eval`, `browser`, and nested `task`; ordinary writes stay fast. |
-| `always-ask` | Review both write- and exec-tier child calls. |
+| `ask` | Review both write- and exec-tier child calls. |
 
 Each root or child session owns its own reviewer gate, durable verdicts,
 one-use appeal state, and denial breaker. Three consecutive model denials—or
@@ -111,8 +116,10 @@ Authenticated Codex users can use the default
 always wins and is never silently replaced:
 
 ```yaml
+tools:
+  approvalMode: yolo
+
 guardian:
-  mode: auto
   subagents: off
 
 modelRoles:
@@ -124,12 +131,12 @@ loudly to the primary model. An explicit broken reviewer is never substituted:
 that action blocks. API errors, timeouts, and malformed verdicts also block the
 action without terminating the surrounding session.
 
-- `/guardian` changes the root mode for the current session.
-- Select **Approve for me** to delegate the next ordinary escalation without
-  restarting.
-- `/guardian subagents <off|write|always-ask>` changes how subsequently spawned
+- `/guardian` opens the same **Write / Ask / Approve for me / Yolo** selector
+  as `/settings`, but changes only the current session.
+- Select **Approve for me** to delegate write/exec escalations immediately.
+- `/guardian subagents <off|write|ask>` changes how subsequently spawned
   children are configured.
-- `/guardian status` reports both active settings.
+- `/guardian status` reports the active root approval mode.
 - `/auto-review` lists reachable denials and can arm one elevated re-review of
   the exact denied action. It never executes or bypasses review.
 

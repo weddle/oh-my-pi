@@ -157,7 +157,7 @@ Computer use has three safety layers.
 - Missing or malformed action metadata defaults to `exec`.
 - `tools.approval.computer` overrides the active mode with `allow`, `prompt`, or `deny`.
 
-With `tools.approvalMode: write`, screenshots are automatically allowed and input prompts. The schema default is `yolo`, which normally auto-approves both; use `write`, `always-ask`, or an explicit per-tool policy when controlling a real desktop.
+With `tools.approvalMode: write`, screenshots are automatically allowed and input prompts. The schema default is `yolo`, which normally auto-approves both; use `write`, `ask`, `approve-for-me`, or an explicit per-tool policy when controlling a real desktop.
 
 ### 2. Provider safety checks
 

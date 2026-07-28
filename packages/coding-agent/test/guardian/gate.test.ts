@@ -225,7 +225,7 @@ describe("guardianActionHash", () => {
 		expect(a).toBe(b);
 		expect(a).toHaveLength(64);
 		expect(guardianActionHash("bash", { command: "ls" }, "write")).not.toBe(a);
-		expect(guardianActionHash("bash", { command: "ls", cwd: "/tmp" }, "always-ask")).not.toBe(a);
+		expect(guardianActionHash("bash", { command: "ls", cwd: "/tmp" }, "ask")).not.toBe(a);
 		expect(guardianActionHash("write", { command: "ls", cwd: "/tmp" }, "write")).not.toBe(a);
 	});
 
@@ -331,11 +331,14 @@ describe("GuardianGate reviewer resolution", () => {
 });
 
 describe("GuardianGate surface enablement", () => {
-	it("reads live tri-state settings and uses Codex availability only for headless auto", () => {
-		let mode: "auto" | "off" | "approve-for-me" = "off";
+	it("uses approve-for-me explicitly and reserves auto fallback for headless human modes", () => {
+		const values: Record<string, string> = {
+			"tools.approvalMode": "write",
+			"guardian.mode": "off",
+		};
 		let guardianRole: string | undefined;
 		let available: Model[] = [];
-		const get = vi.fn(() => mode);
+		const get = vi.fn((path: string) => values[path]);
 		const getModelRole = vi.fn(() => guardianRole);
 		const getAvailable = vi.fn(() => available);
 		const gate = new GuardianGate({
@@ -349,38 +352,36 @@ describe("GuardianGate surface enablement", () => {
 		});
 
 		expect(gate.isEnabledForSurface(false)).toBe(false);
-		expect(getModelRole).not.toHaveBeenCalled();
-		expect(getAvailable).not.toHaveBeenCalled();
-
-		mode = "approve-for-me";
-		expect(gate.isEnabledForSurface(true)).toBe(true);
-		expect(getModelRole).not.toHaveBeenCalled();
-		expect(getAvailable).not.toHaveBeenCalled();
-
-		mode = "auto";
 		expect(gate.isEnabledForSurface(true)).toBe(false);
+
+		values["tools.approvalMode"] = "approve-for-me";
+		expect(gate.isEnabledForSurface(true)).toBe(true);
+		expect(gate.isEnabledForSurface(false)).toBe(true);
 		expect(getModelRole).not.toHaveBeenCalled();
 		expect(getAvailable).not.toHaveBeenCalled();
+
+		values["tools.approvalMode"] = "ask";
+		values["guardian.mode"] = "auto";
+		expect(gate.isEnabledForSurface(true)).toBe(false);
 
 		guardianRole = "openai/explicit-guardian";
 		expect(gate.isEnabledForSurface(false)).toBe(true);
-		expect(getModelRole).toHaveBeenCalledTimes(1);
 		expect(getAvailable).not.toHaveBeenCalled();
 
 		guardianRole = undefined;
 		available = [AUTO_REVIEW_MODEL];
 		expect(gate.isEnabledForSurface(false)).toBe(true);
-		expect(getModelRole).toHaveBeenCalledTimes(2);
-		expect(getAvailable).toHaveBeenCalledTimes(1);
 
 		available = [PRIMARY_MODEL];
 		expect(gate.isEnabledForSurface(false)).toBe(false);
-		expect(getModelRole).toHaveBeenCalledTimes(3);
-		expect(getAvailable).toHaveBeenCalledTimes(2);
-		expect(get).toHaveBeenCalledTimes(6);
 	});
-	it("keys child delegation to guardian.subagents, independent of guardian.mode", () => {
-		const values: Record<string, string> = { "guardian.mode": "off", "guardian.subagents": "off" };
+
+	it("keys child delegation only to guardian.subagents", () => {
+		const values: Record<string, string> = {
+			"tools.approvalMode": "approve-for-me",
+			"guardian.mode": "off",
+			"guardian.subagents": "off",
+		};
 		const get = vi.fn((path: string) => values[path]);
 		const getModelRole = vi.fn();
 		const getAvailable = vi.fn();
@@ -394,44 +395,20 @@ describe("GuardianGate surface enablement", () => {
 			isSubagent: true,
 		});
 
-		// `off` is the only disabling value, and hasUI never matters for a headless child.
 		expect(gate.isEnabledForSurface(false)).toBe(false);
 		expect(gate.isEnabledForSurface(true)).toBe(false);
-		expect(getModelRole).not.toHaveBeenCalled();
-		expect(getAvailable).not.toHaveBeenCalled();
-		expect(get).toHaveBeenCalledWith("guardian.subagents");
-		expect(get).not.toHaveBeenCalledWith("guardian.mode");
 
 		values["guardian.subagents"] = "write";
 		expect(gate.isEnabledForSurface(false)).toBe(true);
 		expect(gate.isEnabledForSurface(true)).toBe(true);
 
-		values["guardian.subagents"] = "always-ask";
+		values["guardian.subagents"] = "ask";
 		expect(gate.isEnabledForSurface(false)).toBe(true);
 
-		// Flipping guardian.mode (the root-only setting) never changes child enablement.
-		values["guardian.mode"] = "approve-for-me";
-		values["guardian.subagents"] = "off";
-		expect(gate.isEnabledForSurface(false)).toBe(false);
+		expect(get).not.toHaveBeenCalledWith("tools.approvalMode");
 		expect(get).not.toHaveBeenCalledWith("guardian.mode");
-	});
-
-	it("keeps a root surface on guardian.mode's tri-state, independent of guardian.subagents", () => {
-		const values: Record<string, string> = { "guardian.mode": "approve-for-me", "guardian.subagents": "off" };
-		const get = vi.fn((path: string) => values[path]);
-		const gate = new GuardianGate({
-			settings: { get, getModelRole: vi.fn() } as unknown as Settings,
-			modelRegistry: { getAvailable: vi.fn() } as unknown as ModelRegistry,
-			sessionManager: {} as SessionManager,
-			getPrimaryModel: () => PRIMARY_MODEL,
-			abortSession: () => {},
-			appendDisplayOnlyMessage: () => {},
-			isSubagent: false,
-		});
-
-		expect(gate.isEnabledForSurface(true)).toBe(true);
-		expect(get).toHaveBeenCalledWith("guardian.mode");
-		expect(get).not.toHaveBeenCalledWith("guardian.subagents");
+		expect(getModelRole).not.toHaveBeenCalled();
+		expect(getAvailable).not.toHaveBeenCalled();
 	});
 });
 
