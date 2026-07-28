@@ -1,85 +1,191 @@
 <p align="center">
-  <img src="https://github.com/can1357/oh-my-pi/blob/main/assets/hero.png?raw=true" alt="omp">
+  <img src="assets/hero.png" alt="omp">
+</p>
+
+<h1 align="center">Oh My Pi — Guardian Fork</h1>
+
+<p align="center">
+  <strong>A personal fork of <a href="https://github.com/can1357/oh-my-pi">Oh My Pi</a> with model-based approval review.</strong>
 </p>
 
 <p align="center">
-  <strong>A coding agent with the IDE wired in.</strong>
-  <strong><a href="https://omp.sh">omp.sh</a></strong>
-</p>
-
-<p align="center">
-  <a href="https://www.npmjs.com/package/@oh-my-pi/pi-coding-agent"><img src="https://img.shields.io/npm/v/@oh-my-pi/pi-coding-agent?style=flat&colorA=222222&colorB=CB3837" alt="npm version"></a>
-  <a href="https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/CHANGELOG.md"><img src="https://img.shields.io/badge/changelog-keep-E05735?style=flat&colorA=222222" alt="Changelog"></a>
-  <a href="https://github.com/can1357/oh-my-pi/actions"><img src="https://img.shields.io/github/actions/workflow/status/can1357/oh-my-pi/ci.yml?style=flat&colorA=222222&colorB=3FB950" alt="CI"></a>
-  <a href="https://github.com/can1357/oh-my-pi/blob/main/LICENSE"><img src="https://img.shields.io/github/license/can1357/oh-my-pi?style=flat&colorA=222222&colorB=58A6FF" alt="License"></a>
+  <a href="https://github.com/weddle/oh-my-pi/branches"><img src="https://img.shields.io/badge/fork-Guardian-8250DF?style=flat&colorA=222222" alt="Guardian fork"></a>
+  <a href="https://github.com/weddle/oh-my-pi/actions"><img src="https://img.shields.io/github/actions/workflow/status/weddle/oh-my-pi/ci.yml?style=flat&colorA=222222&colorB=3FB950" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/weddle/oh-my-pi?style=flat&colorA=222222&colorB=58A6FF" alt="License"></a>
   <a href="https://www.typescriptlang.org"><img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat&colorA=222222&logo=typescript&logoColor=white" alt="TypeScript"></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-DEA584?style=flat&colorA=222222&logo=rust&logoColor=white" alt="Rust"></a>
   <a href="https://bun.sh"><img src="https://img.shields.io/badge/runtime-Bun-f472b6?style=flat&colorA=222222" alt="Bun"></a>
-  <a href="https://discord.gg/4NMW9cdXZa"><img src="https://img.shields.io/badge/Discord-5865F2?style=flat&colorA=222222&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 
-<p align="center">
-  Fork of <a href="https://github.com/badlogic/pi-mono">Pi</a> by <a href="https://github.com/mariozechner">@mariozechner</a> 
-</p>
+> [!WARNING]
+> **Guardian is still being tested. Use it at your own risk.** Guardian is an
+> approval reviewer, not a sandbox or security boundary. A mistaken approval
+> can permit a destructive tool call to run. Review the configuration and
+> durable audit trail before relying on it for unattended work. Feedback and
+> reproducible issue reports are welcome.
 
-The most capable agent surface that ships. Continuously tuned by real-world use — complete out of the box, open all the way down.
+## What this fork is
 
-**40+** providers · **32** built-in tools · **14** lsp ops · **28** dap ops · **~55k** lines of Rust core.
+This is a substantial, independently maintained fork of
+[`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi). It retains omp's
+terminal agent, model providers, tools, SDK, RPC/ACP surfaces, and subagent
+system, while adding **Guardian** as a second approval axis.
 
-> [!NOTE]
-> Pull requests are **temporarily open to everyone** as a trial. We previously
-> required a vouch before accepting PRs; that requirement is lifted for now
-> while we evaluate how open contributions go. Depending on the results, the
-> vouch system may return.
+Normal omp policy still decides **when** a tool call requires authorization.
+Guardian can decide **who** reviews that escalation: the human at the keyboard,
+or a dedicated one-shot reviewer model. Every automatic approval, degradation,
+denial, and reviewer failure is visible and written to the session audit log.
 
-## Install
+The initial Guardian work is based on upstream omp `v17.1.6`. The fork keeps
+the upstream `main` branch available separately; `feat/guardian-auto-review` is
+the Guardian integration and default branch.
 
-**macOS · Linux**
+This repository is not an official release of Oh My Pi or OpenAI Codex. The
+official omp packages and installers at [`omp.sh`](https://omp.sh) do **not**
+include this fork's Guardian changes.
+
+## Guardian's Codex provenance
+
+Guardian is a parity-oriented port modeled directly on the open-source
+[OpenAI Codex Guardian](https://github.com/openai/codex/tree/4d1f66b/codex-rs/core/src/guardian),
+specifically Codex's `ApprovalsReviewer::AutoReview` behavior. Codex supplied
+the behavioral reference: one reviewer decision per escalated action, visible
+automatic approvals, exact-action human appeals, fail-closed reviewer errors,
+and denial breakers.
+
+The Codex Guardian policy and policy template are carried byte-for-byte with
+their original Apache-2.0 attribution under
+[`packages/coding-agent/src/prompts/guardian/`](packages/coding-agent/src/prompts/guardian/).
+The omp integration itself is implemented against omp's existing approval
+wrapper, session log, settings, TUI, SDK, and subagent runtime rather than
+copying Codex's agent architecture.
+
+## How Guardian works
+
+```mermaid
+flowchart LR
+    A[Model requests tool call] --> P{omp tool policy}
+    P -->|allow| X[Execute]
+    P -->|deny| B[Block]
+    P -->|approval required| S{Provider safety check}
+    S -->|pending| H[Human-only acknowledgement]
+    S -->|clear| G{Guardian enabled here?}
+    G -->|no| H2[Existing human or headless behavior]
+    G -->|yes| R[One-shot reviewer model]
+    R -->|allow| X
+    R -->|deny or unavailable| B
+```
+
+Hard policy denies and provider safety checks stay ahead of Guardian. Guardian
+never bypasses either. The reviewer receives a bounded session transcript,
+secret-masked when the session has masking enabled, plus the resolved action
+as untrusted evidence; it has no tools of
+its own. An allow continues through the existing approved wrapper path,
+including extension vetoes. A denial or reviewer failure blocks only that
+action.
+
+### Modes
+
+| Setting | Interactive sessions | Headless, SDK, print, and CI |
+| --- | --- | --- |
+| `guardian.mode: auto` (default) | Keep the human approval prompt. | Use Guardian when an explicit reviewer is configured or authenticated Codex is available; if neither is true, preserve existing behavior. |
+| `guardian.mode: off` | Disable Guardian. | Disable Guardian. |
+| `guardian.mode: approve-for-me` | Replace ordinary human approval prompts with Guardian review. | Use Guardian. |
+
+`guardian.subagents` independently controls new child sessions:
+
+| Value | Child behavior |
+| --- | --- |
+| `off` (default) | Preserve omp's legacy unattended `yolo` behavior. |
+| `write` | Review exec-tier calls such as `bash`, `eval`, `browser`, and nested `task`; ordinary writes stay fast. |
+| `always-ask` | Review both write- and exec-tier child calls. |
+
+Each root or child session owns its own reviewer gate, durable verdicts,
+one-use appeal state, and denial breaker. Three consecutive model denials—or
+ten denials among the last fifty reviews—interrupt that agent's run.
+
+### Configure and operate it
+
+Authenticated Codex users can use the default
+`openai-codex/codex-auto-review` reviewer. An explicit qualified model override
+always wins and is never silently replaced:
+
+```yaml
+guardian:
+  mode: auto
+  subagents: off
+
+modelRoles:
+  guardian: openai-codex/codex-auto-review
+```
+
+If the implicit Codex reviewer disappears from the catalog, Guardian degrades
+loudly to the primary model. An explicit broken reviewer is never substituted:
+that action blocks. API errors, timeouts, and malformed verdicts also block the
+action without terminating the surrounding session.
+
+- `/guardian` changes the root mode for the current session.
+- Select **Approve for me** to delegate the next ordinary escalation without
+  restarting.
+- `/guardian subagents <off|write|always-ask>` changes how subsequently spawned
+  children are configured.
+- `/guardian status` reports both active settings.
+- `/auto-review` lists reachable denials and can arm one elevated re-review of
+  the exact denied action. It never executes or bypasses review.
+
+See [`docs/approval-mode.md`](docs/approval-mode.md) for the complete failure
+posture, audit schema, coverage boundaries, and appeal semantics.
+
+## Install this fork
+
+This fork is currently distributed from source, not through omp's official
+installers or npm package:
 
 ```sh
-curl -fsSL https://omp.sh/install | sh
+git clone https://github.com/weddle/oh-my-pi.git
+cd oh-my-pi
+bun setup
+bun dev
 ```
 
-**Homebrew**
+Fresh source builds require Bun 1.3.14 and the local Rust/N-API addon built by
+`bun setup`. macOS, Linux, and Windows are inherited upstream targets. Guardian
+has been exercised end-to-end on macOS; the other platforms have not yet
+received equivalent Guardian smoke coverage.
+
+## Verification
+
+The Guardian change is covered by focused catalog, policy, prompt, transcript,
+wrapper-ordering, session, slash-command, settings, appeal, subagent
+inheritance, fan-out, and breaker tests. Real smoke scenarios exercise:
+
+- interactive `auto` and live **Approve for me** switching;
+- visible approvals and exact-action denial appeals;
+- no-reviewer, explicit non-Codex reviewer, broken-reviewer, and degraded-model
+  paths;
+- child and grandchild review plus terminal breaker abort; and
+- the provider-safety boundary where Guardian must not be called.
+
+Run the focused checks from the repository root:
 
 ```sh
-brew install can1357/tap/omp
+bun --cwd=packages/coding-agent run check
+bun test --parallel=1 packages/coding-agent/test/guardian
+bun test --parallel=1 packages/catalog/test/codex-discovery.test.ts
 ```
 
-**Bun (recommended)**
+For the broader upstream gates:
 
 ```sh
-bun install -g @oh-my-pi/pi-coding-agent
+bun run check:ts
+bun run ci:test:ts
+bun run ci:test:smoke
 ```
 
-**Windows (PowerShell)**
+## The upstream foundation
 
-```powershell
-irm https://omp.sh/install.ps1 | iex
-```
-
-**Pinned versions (mise)**
-
-```sh
-mise use -g github:can1357/oh-my-pi
-```
-
-macOS · Linux · Windows · bun ≥ 1.3.14
-
-### Shell completions
-
-`omp` generates its own completion scripts for **bash**, **zsh**, and **fish** from the live command/flag metadata, so they never drift from the actual CLI. Subcommands, flags, and enum values complete statically; model names (`--model`, `--smol`, `--slow`, `--plan`) resolve against the bundled model catalog and `--resume` against your on-disk sessions.
-
-```sh
-# zsh — add to ~/.zshrc (or write the output into a file on your $fpath)
-eval "$(omp completions zsh)"
-
-# bash — add to ~/.bashrc
-eval "$(omp completions bash)"
-
-# fish
-omp completions fish > ~/.config/fish/completions/omp.fish
-```
+Guardian is the defining delta in this fork; the full omp platform described
+below comes from upstream Oh My Pi.
 
 ## Every tool, _benchmaxxed_.
 
@@ -534,15 +640,34 @@ On first run omp inherits whatever is already on disk: rules, skills, and MCP se
 
 Ask omp to write the piece you're missing, then `/reload-plugins`. Keep it local, ship it in a `marketplace`, or publish it to npm.
 
-## Philosophy
+## Fork maintenance
 
-omp is a fork of [pi-mono](https://github.com/badlogic/pi-mono) by [Mario Zechner](https://github.com/mariozechner), extended with a batteries-included coding workflow.
+This repository follows upstream Oh My Pi while keeping the Guardian delta
+explicit and reviewable:
 
-Key ideas:
+- `main` is reserved for the upstream line.
+- `feat/guardian-auto-review` is the default branch and carries Guardian.
+- Guardian-specific policy assets retain their original Codex attribution.
+- Upstream updates are integrated deliberately and reverified against the
+  approval-ordering, audit, appeal, and subagent contracts before publication.
 
-- Keep interactive terminal-first UX for real coding work
-- Include practical built-ins (tools, sessions, branching, subagents, extensibility)
-- Make advanced behavior configurable rather than hidden
+The current Guardian line began at omp `v17.1.6`; compatibility with later
+upstream changes should not be assumed until they appear on the default branch
+and pass the fork's verification suite.
+
+## Upstream philosophy
+
+omp is itself a fork of [pi-mono](https://github.com/badlogic/pi-mono) by
+[Mario Zechner](https://github.com/mariozechner), extended by
+[Can Bölük](https://github.com/can1357) with a batteries-included coding
+workflow.
+
+Key upstream ideas retained here:
+
+- Keep interactive terminal-first UX for real coding work.
+- Include practical built-ins: tools, sessions, branching, subagents, and
+  extensibility.
+- Make advanced behavior configurable rather than hidden.
 
 ---
 
@@ -603,12 +728,19 @@ For architecture and contribution guidelines, see [packages/coding-agent/DEVELOP
 | **[brush-core](crates/vendor/brush-core)**         | Vendored fork of [brush-shell](https://github.com/reubeno/brush) for embedded bash execution        |
 | **[brush-builtins](crates/vendor/brush-builtins)** | Vendored bash builtins (cd, echo, test, printf, read, export, etc.)                                 |
 
-## Contributing
+## Feedback and contributing
 
-Issues and pull requests are open to everyone. Open PRs are currently a
-**trial** — the previous vouch requirement is lifted while we evaluate how it
-goes, and it may return. See **[CONTRIBUTING.md](CONTRIBUTING.md)** for
-guidelines on contributing.
+Feedback, failure reports, and focused contributions about Guardian are
+welcome in this fork's
+[issue tracker](https://github.com/weddle/oh-my-pi/issues). Useful reports
+include the active Guardian settings, surface (TUI, print, SDK, CI, or
+subagent), reviewer selector, redacted action, expected result, actual result,
+and the relevant `guardian-verdict` or `guardian-breaker` record.
+
+Please report behavior inherited unchanged from omp to the
+[upstream project](https://github.com/can1357/oh-my-pi). Contributions to this
+fork must preserve the hard approval boundaries, visible decision trail,
+source attribution, and focused verification described above.
 
 ---
 
@@ -619,11 +751,11 @@ MIT. See [LICENSE](LICENSE).
 © 2025 Mario Zechner  
 © 2025-2026 Can Bölük
 
-_made for terminals that stay open_
+_Guardian fork: model-reviewed approvals for terminals that stay open._
 
-- [omp.sh](https://omp.sh)
-- [GitHub](https://github.com/can1357/oh-my-pi)
-- [Changelog](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/CHANGELOG.md)
-- [npm](https://www.npmjs.com/package/@oh-my-pi/pi-coding-agent)
-- [Discord](https://discord.gg/4NMW9cdXZa)
-- [MIT](https://github.com/can1357/oh-my-pi/blob/main/LICENSE)
+- [Guardian fork](https://github.com/weddle/oh-my-pi)
+- [Guardian documentation](docs/approval-mode.md)
+- [Fork changelog](packages/coding-agent/CHANGELOG.md)
+- [Upstream Oh My Pi](https://github.com/can1357/oh-my-pi)
+- [OpenAI Codex Guardian reference](https://github.com/openai/codex/tree/4d1f66b/codex-rs/core/src/guardian)
+- [MIT license](LICENSE)
