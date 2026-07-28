@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/hero.png" alt="omp">
+  <img src="assets/guardian-hero.webp" alt="Oh My Pi Guardian Fork">
 </p>
 
 <h1 align="center">Oh My Pi — Guardian Fork</h1>
