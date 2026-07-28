@@ -95,6 +95,7 @@ import {
 	setActiveSkills,
 } from "./extensibility/skills";
 import { type FileSlashCommand, loadSlashCommands as loadSlashCommandsInternal } from "./extensibility/slash-commands";
+import { GuardianGate } from "./guardian/gate";
 import type { HindsightSessionState } from "./hindsight/state";
 import { LocalProtocolHandler, type LocalProtocolOptions } from "./internal-urls";
 import { LSP_STARTUP_EVENT_CHANNEL, type LspStartupEvent } from "./lsp/startup-events";
@@ -2514,6 +2515,34 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			void extensionRunner.emitCredentialDisabled(event);
 		}
 
+		// One gate per session, constructed unconditionally. A construction-time
+		// `settings.get("guardian.mode")` check would make the runtime `/guardian`
+		// picker inert for the rest of the run; enablement is decided per approval
+		// call by `isEnabledForSurface`, which re-reads the live settings.
+		const guardian = new GuardianGate({
+			settings,
+			modelRegistry,
+			sessionManager,
+			// Live and lazy, like the abort closure below: the reviewer resolves per
+			// call, so a mid-session `/model` switch must be visible to the
+			// default-reviewer degradation fallback. This is the same value
+			// `AgentSession.model` exposes.
+			getPrimaryModel: () => agent.state.model,
+			obfuscator,
+			abortSession: reason => {
+				void session.abort({ reason });
+			},
+			appendDisplayOnlyMessage: (customType, content, details) => {
+				session.appendDisplayOnlyCustomMessage(customType, content, details);
+			},
+			// `CreateAgentSessionOptions.taskDepth` already carries subagent depth;
+			// a separate `isSubagentSession` option would be a second source of truth.
+			isSubagent: (options.taskDepth ?? 0) > 0,
+		});
+
+		// `ToolContextStore` requires `guardian` on its base context, so a dropped
+		// or renamed field here is a compile error rather than an undefined gate at
+		// approval time. Left inferred so that guarantee stays with the store.
 		const getSessionContext = () => ({
 			sessionManager,
 			modelRegistry,
@@ -2526,6 +2555,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			settings,
 			localProtocolOptions,
 			autoApprove: options.autoApprove ?? false,
+			guardian,
 		});
 		const toolContextStore = new ToolContextStore(getSessionContext);
 
@@ -3222,6 +3252,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			parentEvalSessionId: options.parentEvalSessionId,
 			advisorTools,
 			titleSystemPrompt: options.titleSystemPrompt,
+			guardian,
 		});
 		hasSession = true;
 		session.yieldQueue.register<McpNotificationEntry>("mcp-notification", {

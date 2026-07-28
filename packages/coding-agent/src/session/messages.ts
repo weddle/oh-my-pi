@@ -24,6 +24,7 @@ import type {
 } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import { isRecord, logger, prompt } from "@oh-my-pi/pi-utils";
+import { isGuardianDisplayOnlyMessageType } from "../guardian/types";
 import userInterjectionTemplate from "../prompts/steering/user-interjection.md" with { type: "text" };
 import { formatTitleConversationContext, type TitleConversationTurn } from "../tiny/message-preproc";
 
@@ -1145,6 +1146,7 @@ function convertOne(m: AgentMessage, interruptedNext: boolean): Message[] {
 			return out;
 		}
 		case "custom": {
+			if (isGuardianDisplayOnlyMessageType(m.customType)) return [];
 			if (!isCustomMessageContent(m.content)) return [];
 			if (isUserInvokedSkillPrompt(m)) {
 				return [

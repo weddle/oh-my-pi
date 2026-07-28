@@ -1369,4 +1369,33 @@ describe("Settings", () => {
 			});
 		});
 	});
+
+	describe("guardian.mode", () => {
+		it("defaults to auto and never writes to disk from a runtime override — only settings.set (/settings) persists", async () => {
+			const configuredSettings = await Settings.init({ cwd: projectDir, agentDir });
+			expect(configuredSettings.get("guardian.mode")).toBe("auto");
+
+			configuredSettings.override("guardian.mode", "approve-for-me");
+			expect(configuredSettings.get("guardian.mode")).toBe("approve-for-me");
+			await configuredSettings.flush();
+			expect((await readSettings()).guardian).toBeUndefined();
+
+			configuredSettings.clearOverride("guardian.mode");
+			expect(configuredSettings.get("guardian.mode")).toBe("auto");
+
+			configuredSettings.set("guardian.mode", "off");
+			expect(configuredSettings.get("guardian.mode")).toBe("off");
+			await configuredSettings.flush();
+			expect((await readSettings()).guardian).toEqual({ mode: "off" });
+		});
+
+		it("survives a fresh reload once persisted via settings.set", async () => {
+			const first = await Settings.init({ cwd: projectDir, agentDir });
+			first.set("guardian.mode", "approve-for-me");
+			await first.flush();
+
+			const reloaded = await Settings.init({ cwd: projectDir, agentDir });
+			expect(reloaded.get("guardian.mode")).toBe("approve-for-me");
+		});
+	});
 });

@@ -27,7 +27,15 @@ export type GuardianUserAuthorization = "unknown" | "low" | "medium" | "high";
  */
 export type GuardianOutcome =
 	| {
-			kind: "allow" | "deny";
+			kind: "allow";
+			risk: GuardianRisk;
+			userAuthorization: GuardianUserAuthorization;
+			/** Clamped for the primary agent / UI; audit keeps the full text. */
+			rationale: string;
+			reviewId: string;
+	  }
+	| {
+			kind: "deny";
 			risk: GuardianRisk;
 			userAuthorization: GuardianUserAuthorization;
 			/** Clamped for the primary agent / UI; audit keeps the full text. */
@@ -145,3 +153,22 @@ export const GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE = "guardian-auto-approval";
 
 /** Display-only notice that the default reviewer was substituted. */
 export const GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE = "guardian-model-degraded";
+
+const GUARDIAN_DISPLAY_ONLY_MESSAGE_TYPES: Record<string, true> = {
+	[GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE]: true,
+	[GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE]: true,
+};
+
+/** Whether a Guardian custom message is transcript furniture, never model context. */
+export function isGuardianDisplayOnlyMessageType(customType: string): boolean {
+	return GUARDIAN_DISPLAY_ONLY_MESSAGE_TYPES[customType] === true;
+}
+
+/**
+ * The human's appeal of one denial, sent to the primary agent as a visible,
+ * user-attributed request to retry. Unlike the two cards above this one *is*
+ * primary-model context — it is the instruction to try again. The gate never
+ * reads it: the appeal it honours is the action hash armed by
+ * `authorizeRetry`, so transcript text can never stand in for a human's pick.
+ */
+export const GUARDIAN_APPEAL_MESSAGE_TYPE = "guardian-appeal";

@@ -150,4 +150,28 @@ describe("settings layout", () => {
 			group: "Available Tools",
 		});
 	});
+
+	it("exposes guardian.mode as an Approvals submenu with the codex-parity labels", () => {
+		const def = getSettingsForTab("interaction").find(def => def.path === "guardian.mode");
+
+		expect(def?.type).toBe("submenu");
+		if (def?.type !== "submenu") throw new Error("guardian.mode should render as a submenu");
+		expect(def.group).toBe("Approvals");
+		expect(def.label).toBe("Guardian approvals");
+		expect(SETTINGS_SCHEMA["guardian.mode"].default).toBe("auto");
+		expect(SETTINGS_SCHEMA["guardian.mode"].values).toEqual(["auto", "off", "approve-for-me"]);
+		expect(def.options).toEqual([
+			{
+				value: "auto",
+				label: "Auto (headless only)",
+				description: "Use a configured guardian when no interactive UI exists; ask the human when present.",
+			},
+			{ value: "off", label: "Off", description: "Never delegate root approvals to a guardian." },
+			{
+				value: "approve-for-me",
+				label: "Approve for me",
+				description: "Delegate ordinary approval prompts to the guardian on every root surface.",
+			},
+		]);
+	});
 });

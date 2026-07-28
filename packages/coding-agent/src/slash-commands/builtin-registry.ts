@@ -16,6 +16,7 @@ import {
 import { applyProviderGlobalsFromSettings } from "../config/provider-globals";
 import type { SettingPath, SettingValue } from "../config/settings";
 import { settings } from "../config/settings";
+import { GUARDIAN_MODE_OPTIONS, type GuardianMode } from "../config/settings-schema";
 import {
 	clearPluginRootsAndCaches,
 	resolveActiveProjectRegistryPath,
@@ -56,6 +57,12 @@ import { copyToClipboard } from "../utils/clipboard";
 import { CollabQrCodeComponent } from "./helpers/collab-qrcode";
 import { buildContextReportText } from "./helpers/context-report";
 import { formatDuration } from "./helpers/format";
+import {
+	formatGuardianDenialList,
+	formatGuardianModeStatus,
+	isGuardianMode,
+	reportGuardianDenialSelection,
+} from "./helpers/guardian";
 import { createMarketplaceManager } from "./helpers/marketplace-manager";
 import { handleMcpAcp } from "./helpers/mcp";
 import { commandConsumed, errorMessage, parseSlashCommand, parseSubcommand, usage } from "./helpers/parse";
@@ -149,6 +156,16 @@ async function applyComputerUseToggle(session: AgentSession, enable: boolean): P
 	return enable
 		? `Computer use enabled for this session. ${formatComputerUseStatus(session)}`
 		: "Computer use disabled for this session.";
+}
+
+/**
+ * Apply a session-scoped guardian mode switch: the runtime-override layer
+ * only. Codex parity — the picker mutates session state, `/settings` (which
+ * calls `settings.set`) owns the persisted default; a session switch must
+ * never call `settings.set`, which would rewrite config.
+ */
+function applyGuardianMode(session: AgentSession, mode: GuardianMode): void {
+	session.settings.override("guardian.mode", mode);
 }
 
 const AUTOCOMPLETE_DETAIL_LIMIT = 48;
@@ -645,6 +662,114 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 			}
 			runtime.ctx.showStatus("Usage: /computer [on|off|status]");
 			runtime.ctx.editor.setText("");
+		},
+	},
+	{
+		name: "guardian",
+		description: "Delegate ordinary tool-approval prompts to the guardian reviewer for this session",
+		acpInputHint: "[auto|off|approve-for-me|status]",
+		// Step 4 extends this dispatch with a `subagents [off|write|always-ask|status]`
+		// arm — same runtime-override-only contract as the root arm below.
+		// `parseSubcommand` already isolates the first token, so that arm slots
+		// in without touching root-mode parsing.
+		subcommands: [
+			...GUARDIAN_MODE_OPTIONS.map(option => ({ name: option.value, description: option.description ?? "" })),
+			{ name: "status", description: "Show the current guardian mode for this session" },
+		],
+		allowArgs: true,
+		getTuiAutocompleteDescription: runtime => `Guardian: ${runtime.ctx.session.settings.get("guardian.mode")}`,
+		handle: async (command, runtime) => {
+			const { verb } = parseSubcommand(command.args);
+			if (!verb || verb === "status") {
+				await runtime.output(formatGuardianModeStatus(runtime.session.settings.get("guardian.mode")));
+				return commandConsumed();
+			}
+			if (!isGuardianMode(verb)) {
+				return usage("Usage: /guardian [auto|off|approve-for-me|status]", runtime);
+			}
+			applyGuardianMode(runtime.session, verb);
+			await runtime.output(formatGuardianModeStatus(verb));
+			await runtime.notifyConfigChanged?.();
+			return commandConsumed();
+		},
+		handleTui: async (command, runtime) => {
+			const ctx = runtime.ctx;
+			const { verb } = parseSubcommand(command.args);
+			if (!verb) {
+				const items = GUARDIAN_MODE_OPTIONS.map(option => ({
+					label: option.label,
+					description: option.description,
+				}));
+				const choice = await ctx.showHookSelector("Guardian approvals", items);
+				ctx.editor.setText("");
+				if (!choice) return;
+				const selected = GUARDIAN_MODE_OPTIONS.find(option => option.label === choice);
+				if (!selected) return;
+				applyGuardianMode(ctx.session, selected.value);
+				ctx.showStatus(formatGuardianModeStatus(selected.value));
+				return;
+			}
+			if (verb === "status") {
+				ctx.showStatus(formatGuardianModeStatus(ctx.session.settings.get("guardian.mode")));
+				ctx.editor.setText("");
+				return;
+			}
+			if (!isGuardianMode(verb)) {
+				ctx.showStatus("Usage: /guardian [auto|off|approve-for-me|status]");
+				ctx.editor.setText("");
+				return;
+			}
+			applyGuardianMode(ctx.session, verb);
+			ctx.showStatus(formatGuardianModeStatus(verb));
+			ctx.editor.setText("");
+		},
+	},
+	{
+		name: "auto-review",
+		description: "Select a guardian denial for one elevated re-review",
+		inlineHint: "[review-id]",
+		allowArgs: true,
+		handle: async (command, runtime) => {
+			const reviewId = command.args.trim();
+			if (!reviewId) {
+				await runtime.output(formatGuardianDenialList(runtime.session.listRecentGuardianDenials()));
+				return commandConsumed();
+			}
+			await reportGuardianDenialSelection(runtime.session, reviewId, runtime.output);
+			return commandConsumed();
+		},
+		handleTui: async (command, runtime) => {
+			const ctx = runtime.ctx;
+			const reviewId = command.args.trim();
+			if (!reviewId) {
+				const denials = ctx.session.listRecentGuardianDenials();
+				if (denials.length === 0) {
+					ctx.showStatus("No reachable guardian denials on this branch.");
+					ctx.editor.setText("");
+					return;
+				}
+				// The trailing id fragment keeps rows unique — and round-trippable
+				// from the selector's chosen label back to the source denial — even
+				// when two denials share an action summary. Built once per denial so
+				// the item shown and the lookup key can never drift apart.
+				const rows = denials.map(denial => ({
+					denial,
+					label: `${denial.toolName}: ${denial.actionSummary} (${denial.reviewId.slice(0, 8)})`,
+				}));
+				const items = rows.map(row => ({
+					label: row.label,
+					description: `risk: ${row.denial.risk} · authorization: ${row.denial.userAuthorization} · ${row.denial.rationale}`,
+				}));
+				const choice = await ctx.showHookSelector("Select a guardian denial to re-review", items);
+				ctx.editor.setText("");
+				if (!choice) return;
+				const selected = rows.find(row => row.label === choice)?.denial;
+				if (!selected) return;
+				await reportGuardianDenialSelection(ctx.session, selected.reviewId, text => ctx.showStatus(text));
+				return;
+			}
+			await reportGuardianDenialSelection(ctx.session, reviewId, text => ctx.showStatus(text));
+			ctx.editor.setText("");
 		},
 	},
 	{

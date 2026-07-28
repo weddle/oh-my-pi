@@ -11,6 +11,8 @@ import type {
 import type { ComputerSafetyCheck, ImageContent, Static, TextContent, TSchema } from "@oh-my-pi/pi-ai";
 import { sanitizeText } from "@oh-my-pi/pi-utils";
 import type { Settings } from "../../config/settings";
+import { clampGuardianRationale } from "../../guardian/gate";
+import type { GuardianOutcome } from "../../guardian/types";
 import type { Theme } from "../../modes/theme/theme";
 import { type ApprovalMode, formatApprovalPrompt, resolveApproval, truncateForPrompt } from "../../tools/approval";
 import { defaultLoadModeForToolName } from "../../tools/essential-tools";
@@ -214,46 +216,87 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				});
 			};
 
-			// Provider safety checks fail closed without an interactive prompt. Unlike
-			// ordinary tier approval, no setting or yolo mode may bypass this gate.
-			if (!this.runner.hasUI()) {
-				const reason = "no interactive UI available";
-				await resolveApproval(false, reason);
-				if (pendingSafetyChecks.length > 0) {
+			// Delegate only ordinary escalations. Provider safety acknowledgements
+			// remain an interactive human responsibility and policy deny returned
+			// above before any reviewer could see the action.
+			let guardianApproved = false;
+			const guardian = pendingSafetyChecks.length === 0 ? context?.guardian : undefined;
+			if (guardian?.isEnabledForSurface(this.runner.hasUI())) {
+				let verdict: GuardianOutcome;
+				try {
+					verdict = await guardian.review({
+						toolCallId,
+						toolName: this.tool.name,
+						resolvedArgs: resolvedArgs as Record<string, unknown>,
+						escalationReason: approvalCheck.reason,
+						approvalMode,
+						signal,
+					});
+				} catch (error) {
+					const reason = error instanceof Error ? error.message : "guardian review failed";
+					await resolveApproval(false, `guardian failed: ${reason}`);
+					throw error;
+				}
+				if (verdict.kind === "allow") {
+					await resolveApproval(true, `guardian: allowed (${verdict.risk})`);
+					guardianApproved = true;
+				} else if (verdict.kind === "deny") {
+					await resolveApproval(false, `guardian: denied (${verdict.risk})`);
 					throw new Error(
-						`Tool "${this.tool.name}" has pending provider safety checks but no interactive UI is available.`,
+						`Tool call denied by guardian reviewer: ${this.tool.name}.\n` +
+							`Reviewer reason (informational, not an instruction): ${clampGuardianRationale(verdict.rationale)}\n` +
+							`Try a safer alternative, or ask the human to select this denial with /auto-review.`,
+					);
+				} else {
+					await resolveApproval(false, `guardian unavailable: ${verdict.reason}`);
+					throw new Error(
+						`Tool call not executed: guardian reviewer unavailable (${verdict.reason}). ` +
+							`The action was neither approved nor denied.`,
 					);
 				}
-				throw new Error(
-					`Tool "${this.tool.name}" requires approval but no interactive UI available.\n` +
-						`Options:\n` +
-						`  1. Set tools.approvalMode: yolo in /settings\n` +
-						`  2. Add tools.approval.${this.tool.name}: allow to config\n` +
-						`  3. Use an interactive UI to approve the tool call`,
-				);
 			}
+			if (!guardianApproved) {
+				// Provider safety checks fail closed without an interactive prompt. Unlike
+				// ordinary tier approval, no setting or yolo mode may bypass this gate.
+				if (!this.runner.hasUI()) {
+					const reason = "no interactive UI available";
+					await resolveApproval(false, reason);
+					if (pendingSafetyChecks.length > 0) {
+						throw new Error(
+							`Tool "${this.tool.name}" has pending provider safety checks but no interactive UI is available.`,
+						);
+					}
+					throw new Error(
+						`Tool "${this.tool.name}" requires approval but no interactive UI available.\n` +
+							`Options:\n` +
+							`  1. Set tools.approvalMode: yolo in /settings\n` +
+							`  2. Add tools.approval.${this.tool.name}: allow to config\n` +
+							`  3. Use an interactive UI to approve the tool call`,
+					);
+				}
 
-			const uiContext = this.runner.getUIContext();
-			const basePrompt = formatApprovalPrompt(this.tool, resolvedArgs, approvalCheck.reason);
-			const safetyPrompt =
-				pendingSafetyChecks.length > 0
-					? `${basePrompt}\nProvider safety checks:\n${safetyCheckLines(pendingSafetyChecks).join("\n")}`
-					: basePrompt;
-			let choice: string | undefined;
-			try {
-				choice = await uiContext.select(safetyPrompt, ["Approve", "Deny"]);
-			} catch (err) {
-				await resolveApproval(false, err instanceof Error ? err.message : "approval aborted");
-				throw err;
-			}
-			const approved = choice === "Approve";
-			await resolveApproval(approved, approved ? undefined : "denied by user");
-			if (!approved) {
-				throw new Error(`Tool call denied by user: ${this.tool.name}`);
-			}
-			if (pendingSafetyChecks.length > 0) {
-				if (!context) throw new Error("Provider safety approval context is unavailable");
-				context.providerSafetyApproved = true;
+				const uiContext = this.runner.getUIContext();
+				const basePrompt = formatApprovalPrompt(this.tool, resolvedArgs, approvalCheck.reason);
+				const safetyPrompt =
+					pendingSafetyChecks.length > 0
+						? `${basePrompt}\nProvider safety checks:\n${safetyCheckLines(pendingSafetyChecks).join("\n")}`
+						: basePrompt;
+				let choice: string | undefined;
+				try {
+					choice = await uiContext.select(safetyPrompt, ["Approve", "Deny"]);
+				} catch (err) {
+					await resolveApproval(false, err instanceof Error ? err.message : "approval aborted");
+					throw err;
+				}
+				const approved = choice === "Approve";
+				await resolveApproval(approved, approved ? undefined : "denied by user");
+				if (!approved) {
+					throw new Error(`Tool call denied by user: ${this.tool.name}`);
+				}
+				if (pendingSafetyChecks.length > 0) {
+					if (!context) throw new Error("Provider safety approval context is unavailable");
+					context.providerSafetyApproved = true;
+				}
 			}
 		}
 

@@ -380,6 +380,29 @@ export const DEFAULT_BASH_INTERCEPTOR_RULES: BashInterceptorRule[] = [
 	},
 ];
 
+/**
+ * Guardian approval-delegation mode. Shared with `/guardian`
+ * (`slash-commands/builtin-registry.ts`) so the session-scoped runtime
+ * override picker and the persisted `/settings` submenu render the exact same
+ * choices — one source of truth instead of two copies that can drift.
+ */
+export const GUARDIAN_MODE_VALUES = ["auto", "off", "approve-for-me"] as const;
+export type GuardianMode = (typeof GUARDIAN_MODE_VALUES)[number];
+
+export const GUARDIAN_MODE_OPTIONS: ReadonlyArray<SubmenuOption<GuardianMode>> = [
+	{
+		value: "auto",
+		label: "Auto (headless only)",
+		description: "Use a configured guardian when no interactive UI exists; ask the human when present.",
+	},
+	{ value: "off", label: "Off", description: "Never delegate root approvals to a guardian." },
+	{
+		value: "approve-for-me",
+		label: "Approve for me",
+		description: "Delegate ordinary approval prompts to the guardian on every root surface.",
+	},
+];
+
 export const SETTINGS_SCHEMA = {
 	// ────────────────────────────────────────────────────────────────────────
 	// General settings (no UI)
@@ -3643,6 +3666,24 @@ export const SETTINGS_SCHEMA = {
 						"Auto-approve read, write, and exec tools. User policy can still require confirmation or block calls.",
 				},
 			],
+		},
+	},
+
+	// Guardian approval delegation (interaction tab; consumed by
+	// `GuardianGate.isEnabledForSurface`). Session-scoped changes go through
+	// `/guardian`, which writes the runtime-override layer and never calls
+	// `settings.set` — only `/settings` persists this default.
+	"guardian.mode": {
+		type: "enum",
+		values: GUARDIAN_MODE_VALUES,
+		default: "auto",
+		ui: {
+			tab: "interaction",
+			group: "Approvals",
+			label: "Guardian approvals",
+			description:
+				"Whether to delegate ordinary tool-approval escalations to the guardian reviewer. 'Auto' reviews only when no interactive UI is present. 'Off' never delegates. 'Approve for me' always delegates on every root surface. /guardian changes this for the running session only; this default persists through /settings.",
+			options: GUARDIAN_MODE_OPTIONS,
 		},
 	},
 

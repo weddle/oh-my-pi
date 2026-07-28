@@ -1,6 +1,7 @@
 import type { AgentToolContext, ToolCallContext } from "@oh-my-pi/pi-agent-core";
 import type { CustomToolContext } from "../extensibility/custom-tools/types";
 import type { ExtensionUIContext } from "../extensibility/extensions/types";
+import type { GuardianGate } from "../guardian/gate";
 
 declare module "@oh-my-pi/pi-agent-core" {
 	interface AgentToolContext extends CustomToolContext {
@@ -8,6 +9,8 @@ declare module "@oh-my-pi/pi-agent-core" {
 		hasUI?: boolean;
 		toolNames?: string[];
 		toolCall?: ToolCallContext;
+		/** Model reviewer for an escalated action when live settings enable it. */
+		guardian?: GuardianGate;
 		/** Set on `xd://` device dispatches: the write tool's outer approval gate
 		 *  already resolved this call at the mounted tool's tier, so the inner
 		 *  wrapper must not re-prompt for the same action (explicit per-tool
@@ -18,12 +21,14 @@ declare module "@oh-my-pi/pi-agent-core" {
 	}
 }
 
+type ToolContextBase = CustomToolContext & { guardian: GuardianGate };
+
 export class ToolContextStore {
 	#uiContext: ExtensionUIContext | undefined;
 	#hasUI = false;
 	#toolNames: string[] = [];
 
-	constructor(private readonly getBaseContext: () => CustomToolContext) {}
+	constructor(private readonly getBaseContext: () => ToolContextBase) {}
 
 	getContext(toolCall?: ToolCallContext): AgentToolContext {
 		return {

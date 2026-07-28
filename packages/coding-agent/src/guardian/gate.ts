@@ -222,6 +222,25 @@ export class GuardianGate {
 	constructor(deps: GuardianGateDeps) {
 		this.#deps = deps;
 	}
+	/**
+	 * Whether this surface delegates ordinary approval escalations right now.
+	 *
+	 * Settings are intentionally read for every approval call: `/guardian`
+	 * changes the runtime override layer, so caching this decision would leave a
+	 * running session on its old reviewer mode.
+	 * Root scope is deliberate: Step 4's `guardian.subagents` setting owns child
+	 * delegation independently and replaces the early subagent return below.
+	 */
+	isEnabledForSurface(hasUI: boolean): boolean {
+		const { modelRegistry, settings } = this.#deps;
+		if (this.#deps.isSubagent) return false;
+		const mode = settings.get("guardian.mode");
+		if (mode === "off") return false;
+		if (mode === "approve-for-me") return true;
+		if (hasUI) return false;
+		if (settings.getModelRole("guardian") !== undefined) return true;
+		return modelRegistry.getAvailable().some(model => model.provider === "openai-codex");
+	}
 
 	/**
 	 * Review one escalated action. Never throws: every failure path is an
@@ -277,7 +296,6 @@ export class GuardianGate {
 			// substitution this feature exists to avoid.
 			return unavailable("no-model", 0);
 		}
-		if (reviewer.degradedModel) this.#announceModelDegradation(reviewer.selector);
 
 		// One deadline covers both attempts; `completeSimple` supplies no total
 		// wall clock of its own. `AbortSignal.any` is only reachable with a
@@ -317,6 +335,8 @@ export class GuardianGate {
 		// own default (`review.rs:741-747`); an unsupported effort would be
 		// rejected downstream, so `undefined` means "whatever the model does".
 		const reasoning = getSupportedEfforts(model).includes(Effort.Low) ? Effort.Low : undefined;
+
+		if (reviewer.degradedModel) this.#announceModelDegradation(reviewer.selector);
 
 		// 3-4. Complete and validate. Only a missing or invalid verdict retries.
 		let attempts = 0;
@@ -431,10 +451,17 @@ export class GuardianGate {
 		return undefined;
 	}
 
+	/** Revoke an appeal whose user-visible retry request could not be delivered. */
+	clearPendingAppeal(): void {
+		this.#pendingAppeal = undefined;
+	}
+
 	/**
 	 * Drop authorization and breaker state at a history rewrite. Audit entries
 	 * are append-only and stay: an appeal selected on one branch must not
 	 * authorize an action on another, but the record of it still happened.
+	 * Model-degradation announcements remain latched across rewrites because
+	 * they describe the session's reviewer substitution, not branch state.
 	 */
 	reset(): void {
 		this.#consecutiveDenials = 0;
