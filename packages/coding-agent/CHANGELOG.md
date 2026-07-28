@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added the opt-in Guardian automatic approval reviewer for root and headless sessions, including live `/guardian` mode switching, visible allow and degradation cards, durable verdict audits, exact-action `/auto-review` appeals, Codex-parity denial breakers, and independent inherited `guardian.subagents` controls.
+
+### Fixed
+
+- Stopped a subagent terminally when its Guardian denial breaker trips instead of letting the yield-reminder ladder resume the aborted child.
+
 ## [17.1.6] - 2026-07-27
 
 ### Added

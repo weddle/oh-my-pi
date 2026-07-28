@@ -22,6 +22,124 @@ Configure with `tools.approvalMode`:
 
 `--auto-approve` and `--yolo` force `tools.approvalMode: yolo` for the session.
 
+## Guardian automatic review
+
+Guardian adds a second approval axis. The mode and `tools.approval.<tool>` policy
+still decide **when** a call needs authorization; Guardian can decide **who**
+reviews that escalation. It makes one schema-validated model call from the
+existing outer tool wrapper. An allow continues the normal approved path, while
+a denial or reviewer failure returns a blocking tool error.
+
+Guardian is opt-in for interactive sessions and automatically available to
+configured headless sessions:
+
+```yaml
+guardian:
+  mode: auto
+  subagents: off
+
+modelRoles:
+  guardian: openai-codex/codex-auto-review
+```
+
+`guardian.mode` controls root sessions:
+
+| Value | Interactive UI | Print, SDK, CI, or other headless surface |
+| --- | --- | --- |
+| `auto` (default) | Keep the existing human prompt. | Use Guardian when `modelRoles.guardian` is set or authenticated Codex is available; otherwise preserve existing behavior. |
+| `off` | Keep the existing human prompt. | Disable Guardian. |
+| `approve-for-me` | Delegate ordinary escalations to Guardian. | Delegate ordinary escalations to Guardian. |
+
+In the TUI, `/guardian` changes the running session only; it does not rewrite
+the config default. Selecting **Approve for me** takes effect immediately. A
+Guardian allow replaces the human prompt for that call and adds a visible
+`Auto-reviewer approved ... this time` transcript card. `/guardian status`
+shows the current root and subagent modes.
+
+The default reviewer is `openai-codex/codex-auto-review`. Override it with a
+qualified model selector:
+
+```yaml
+modelRoles:
+  guardian: anthropic/claude-sonnet-4-5
+```
+
+An explicit override always wins and is never silently replaced. Reviews use
+low reasoning effort when the selected model supports it, otherwise that
+model's default effort.
+
+### Failure posture
+
+Every automatic approval, degradation, denial, and reviewer failure is visible
+and recorded. Infrastructure failures block one action but do not terminate the
+session.
+
+| State | Behavior |
+| --- | --- |
+| `auto`, no explicit Guardian role, no authenticated Codex | Guardian is not configured; existing approval behavior is unchanged. |
+| Default reviewer cannot be resolved | Continue review with the session's primary model; show and persist a degradation notice. |
+| Explicit `modelRoles.guardian` cannot be resolved | Block that action with a `no-model` reviewer error; do not substitute another model. |
+| Missing API key, timeout, provider error, or malformed verdict | Block that action as reviewer unavailable; the primary turn may choose another action. |
+| Model denial | Block that action and record the denial. |
+| Three consecutive denials, or ten denials among the last fifty reviews | Interrupt that agent's run and append a `guardian-breaker` audit entry. |
+
+Allows and reviewer failures reset the consecutive-denial count; only model
+denials advance the breaker. There is no separate runtime-failure breaker.
+
+### Human appeal
+
+`/auto-review` lists reachable Guardian denials on the current session branch.
+Selecting one sends a visible user-attributed request for the agent to retry
+that exact action and arms one elevated re-review. It does not execute the tool,
+does not bypass Guardian, and cannot authorize a different action. The retry
+still runs through policy, provider safety, and a fresh Guardian verdict.
+
+### Coverage and evidence
+
+Guardian runs at the outermost model-issued approval wrapper, matching the
+human approval boundary. It does not re-review nested dispatches inside an
+already-approved `xd://` write or eval bridge. `tools.approval.<tool>: deny` is
+checked first. Provider `pending_safety_checks` also stay ahead of Guardian:
+only a human can acknowledge them, and they fail closed without a UI.
+
+The reviewer has no tools. Its evidence is a bounded markdown session
+transcript plus the resolved tool name, arguments, approval mode, and escalation
+reason, with the action placed last. Transcript and action text are untrusted;
+subagent instructions are identified as parent-agent-authored. Secret masking
+is applied when the session has an obfuscator. The transcript budget is 32,000
+characters and truncation or degraded archive recovery is stated in the prompt
+and audit.
+
+Every review appends a durable `guardian-verdict` custom entry to session JSONL,
+including the review/action ids and hash, outcome, risk, authorization,
+rationale, selected model, timing, attempt count, transcript flags, and whether
+an appeal was consumed. Breaker trips append `guardian-breaker`. Visible allow
+and degradation cards survive transcript reload but are excluded from the
+primary model's context.
+
+Guardian's vendored Codex policy mentions investigation tools, but this v1
+reviewer cannot open files, inspect external state, or use vision. It must decide
+only from supplied evidence.
+
+### Subagents
+
+`guardian.subagents` independently controls headless child sessions:
+
+| Value | Child behavior |
+| --- | --- |
+| `off` (default) | Preserve legacy `yolo` subagent behavior. |
+| `write` | Auto-approve `read`/`write`; send `exec` escalations to the child's Guardian. |
+| `always-ask` | Auto-approve `read`; send `write` and `exec` escalations to the child's Guardian. |
+
+`/guardian subagents <off|write|always-ask>` changes this setting for children
+created later in the running session, through the same session-only
+runtime-override layer as the root `/guardian` switch above — it never rewrites
+the config default. Config (global or project) sets `guardian.subagents` for new
+sessions; `/settings` edits that default persistently. Each child gets its own
+gate, audit trail, appeal state, and denial breaker. The settings snapshot,
+including `modelRoles.guardian`, propagates to children and grandchildren;
+verdicts remain in each agent's own JSONL.
+
 ## User overrides
 
 `tools.approval` is honored in every mode:
@@ -134,6 +252,9 @@ Precedence is the normal settings precedence: runtime flags (`--approval-mode`, 
 
 When ACP approval is required, OMP routes it through the ACP client instead of the terminal TUI. Client-gated `bash`, `edit`, `delete`, and `move` calls use ACP `session/request_permission`; generic approval prompts use form elicitation when the client advertises `elicitation.form`. A rejected, cancelled, or unsupported prompt rejects/cancels the tool call; OMP does not silently allow it.
 
-## Subagents
+## Legacy subagent boundary
 
-Subagents run headless with `tools.approvalMode: yolo` so they do not stall waiting for UI. The parent `task` approval is the authorization boundary. User `tools.approval.<tool>` settings continue to control whether a tool is allowed, prompted, or blocked.
+The `guardian.subagents` setting above replaces the unconditional legacy rule.
+Only `off` creates subagents with `tools.approvalMode: yolo`. Non-off modes give
+each child a real approval mode and its own Guardian gate; user
+`tools.approval.<tool>` policies continue to apply in every arm.

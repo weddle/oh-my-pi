@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Exposed the authenticated Codex `codex-auto-review` model to the internal catalog when its API metadata marks it supported, while keeping arbitrary hidden account fixtures pruned.
+
 ## [17.1.6] - 2026-07-27
 
 ### Added
