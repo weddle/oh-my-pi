@@ -1,28 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { runUpdateCommand } from "../../src/cli/update-cli";
+import { GUARDIAN_CORE_UPDATE_DISABLED_MESSAGE, runUpdateCommand } from "../../src/cli/update-cli";
 
-type FetchInput = string | URL | Request;
-type FetchInit = RequestInit | BunFetchRequestInit;
-
-describe("runUpdateCommand fetch cancellation", () => {
+describe("runUpdateCommand Guardian fork guard", () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 	});
 
-	it("checks release metadata with a timeout signal", async () => {
-		let requestSignal: AbortSignal | undefined;
-		vi.spyOn(console, "log").mockImplementation(() => {});
-		const fetchStub = Object.assign(
-			async (_input: FetchInput, init?: FetchInit) => {
-				requestSignal = init?.signal ?? undefined;
-				return Response.json({ version: "999.0.0" });
-			},
-			{ preconnect: globalThis.fetch.preconnect },
-		);
-		vi.spyOn(globalThis, "fetch").mockImplementation(fetchStub);
+	it.each([
+		{ force: false, check: false },
+		{ force: true, check: false },
+		{ force: false, check: true },
+	])("refuses core self-update without consulting upstream for %p", async opts => {
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		const fetchSpy = vi.spyOn(globalThis, "fetch");
+		const exitSpy = vi.spyOn(process, "exit").mockImplementation(code => {
+			throw new Error(`process.exit(${code})`);
+		});
 
-		await runUpdateCommand({ force: false, check: true });
+		await expect(runUpdateCommand(opts)).rejects.toThrow("process.exit(1)");
 
-		expect(requestSignal).toBeInstanceOf(AbortSignal);
+		expect(fetchSpy).not.toHaveBeenCalled();
+		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(GUARDIAN_CORE_UPDATE_DISABLED_MESSAGE));
+		expect(exitSpy).toHaveBeenCalledWith(1);
 	});
 });

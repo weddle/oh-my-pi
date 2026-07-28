@@ -409,6 +409,12 @@ describe("Settings", () => {
 			expect(getDefault("startup.showSplash")).toBe(false);
 		});
 
+		it("keeps upstream release checks disabled in the Guardian fork", async () => {
+			const settings = await Settings.init({ cwd: projectDir, agentDir });
+			expect(settings.get("startup.checkUpdate")).toBe(false);
+			expect(getDefault("startup.checkUpdate")).toBe(false);
+		});
+
 		it("defaults provider in-flight request limits to an empty map", async () => {
 			const settings = Settings.isolated();
 			expect(settings.get("providers.maxInFlightRequests")).toEqual({});

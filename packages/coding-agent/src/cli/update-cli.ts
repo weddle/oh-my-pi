@@ -10,7 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { $env, $which, APP_NAME, isEnoent, VERSION } from "@oh-my-pi/pi-utils";
+import { $env, $which, APP_NAME, isEnoent } from "@oh-my-pi/pi-utils";
 import { $ } from "bun";
 import chalk from "chalk";
 import { theme } from "../modes/theme/theme";
@@ -20,6 +20,12 @@ const REPO = "can1357/oh-my-pi";
 const PACKAGE = "@oh-my-pi/pi-coding-agent";
 const HOMEBREW_FORMULA = "can1357/tap/omp";
 const MISE_TOOL = "github:can1357/oh-my-pi";
+
+export const GUARDIAN_CORE_UPDATE_DISABLED_MESSAGE = [
+	"Core self-update is disabled in the Guardian fork to prevent replacement by upstream omp.",
+	"Update from https://github.com/weddle/oh-my-pi/tree/feat/guardian-auto-review and rebuild from source.",
+	"Plugin updates remain available with `omp update -l`.",
+].join("\n");
 /**
  * Official npm registry origin.
  *
@@ -1143,54 +1149,9 @@ export async function updateViaBinaryAt(
 /**
  * Run the update command.
  */
-export async function runUpdateCommand(opts: { force: boolean; check: boolean }): Promise<void> {
-	console.log(chalk.dim(`Current version: ${VERSION}`));
-
-	// Check for updates
-	let release: ReleaseInfo;
-	try {
-		release = await getLatestRelease();
-	} catch (err) {
-		console.error(chalk.red(`Failed to check for updates: ${err}`));
-		process.exit(1);
-	}
-
-	const comparison = compareVersions(release.version, VERSION);
-
-	if (comparison <= 0 && !opts.force) {
-		console.log(chalk.green(`${theme.status.success} Already up to date`));
-		return;
-	}
-
-	if (comparison > 0) {
-		console.log(chalk.cyan(`New version available: ${release.version}`));
-	} else {
-		console.log(chalk.yellow(`Forcing reinstall of ${release.version}`));
-	}
-
-	if (opts.check) {
-		// Just check, don't install
-		return;
-	}
-
-	// Choose update method based on the prioritized omp binary in PATH
-	try {
-		const target = await resolveUpdateTarget();
-		if (target.method === "brew") {
-			await updateViaHomebrew(release.version, opts.force);
-		} else if (target.method === "mise") {
-			await updateViaMise(release.version, opts.force);
-		} else if (target.method === "bun") {
-			await updateViaBun(release.version);
-		} else if (target.method === "npm") {
-			await updateViaNpm(release.version);
-		} else {
-			await updateViaBinaryAt(target.path, release.version);
-		}
-	} catch (err) {
-		console.error(chalk.red(`Update failed: ${err}`));
-		process.exit(1);
-	}
+export async function runUpdateCommand(_opts: { force: boolean; check: boolean }): Promise<void> {
+	console.error(chalk.yellow(GUARDIAN_CORE_UPDATE_DISABLED_MESSAGE));
+	process.exit(1);
 }
 
 /**

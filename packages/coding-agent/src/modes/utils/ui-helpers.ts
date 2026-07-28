@@ -730,10 +730,12 @@ export class UiHelpers {
 		block.addChild(new DynamicBorder(text => theme.fg("warning", text)));
 		block.addChild(
 			new Text(
-				theme.bold(theme.fg("warning", "Update Available")) +
+				theme.bold(theme.fg("warning", "Upstream Update Available")) +
 					"\n" +
-					theme.fg("muted", `New version ${newVersion} is available. Run: `) +
-					theme.fg("accent", "omp update"),
+					theme.fg(
+						"muted",
+						`Upstream omp ${newVersion} is available. Guardian core self-update is disabled; update the fork from source.`,
+					),
 				1,
 				0,
 			),

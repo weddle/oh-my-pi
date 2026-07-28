@@ -1837,12 +1837,12 @@ export const SETTINGS_SCHEMA = {
 
 	"startup.checkUpdate": {
 		type: "boolean",
-		default: true,
+		default: false,
 		ui: {
 			tab: "interaction",
 			group: "Startup & Updates",
-			label: "Check for Updates",
-			description: "Check for omp updates on startup",
+			label: "Check Upstream Releases",
+			description: "Check for upstream omp releases; Guardian core updates remain source-managed",
 		},
 	},
 

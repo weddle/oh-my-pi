@@ -1,5 +1,5 @@
 /**
- * Check for and install updates.
+ * Update plugins or explain how to update the Guardian fork.
  */
 import { Command, Flags } from "@oh-my-pi/pi-utils/cli";
 import * as pluginCli from "../cli/plugin-cli";
@@ -7,18 +7,25 @@ import * as updateCli from "../cli/update-cli";
 import { initTheme } from "../modes/theme/theme";
 
 export default class Update extends Command {
-	static description = "Check for and install updates";
+	static description = "Update plugins; core self-update is disabled in the Guardian fork";
 
 	static flags = {
-		force: Flags.boolean({ char: "f", description: "Force update", default: false }),
-		check: Flags.boolean({ char: "c", description: "Check for updates without installing", default: false }),
+		force: Flags.boolean({
+			char: "f",
+			description: "Core update option (disabled in Guardian fork)",
+			default: false,
+		}),
+		check: Flags.boolean({
+			char: "c",
+			description: "Core update option (disabled in Guardian fork)",
+			default: false,
+		}),
 		plugins: Flags.boolean({ char: "l", description: "Update installed plugins", default: false }),
 	};
 
 	static examples = [
-		"omp update",
-		"omp update --check",
-		"# If GitHub rate-limits release metadata, set GITHUB_TOKEN or GH_TOKEN\n  GITHUB_TOKEN=... omp update",
+		"omp update -l",
+		"# Core updates are source-managed and this command refuses to replace the fork\n  omp update",
 	];
 
 	async run(): Promise<void> {

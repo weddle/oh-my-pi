@@ -6,6 +6,10 @@
 
 - Added the opt-in Guardian automatic approval reviewer for root and headless sessions, including live `/guardian` mode switching, visible allow and degradation cards, durable verdict audits, exact-action `/auto-review` appeals, Codex-parity denial breakers, and independent inherited `guardian.subagents` controls.
 
+### Changed
+
+- Disabled Guardian core self-update through `omp update`, including `--check` and `--force`, so the fork cannot be replaced by upstream npm, Homebrew, mise, or release binaries. Core updates are now source-managed, upstream startup checks default off, and `omp update -l` remains available for plugins.
+
 ### Fixed
 
 - Stopped a subagent terminally when its Guardian denial breaker trips instead of letting the yield-reminder ladder resume the aborted child.

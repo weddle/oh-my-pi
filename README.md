@@ -142,7 +142,7 @@ This fork is currently distributed from source, not through omp's official
 installers or npm package:
 
 ```sh
-git clone https://github.com/weddle/oh-my-pi.git
+git clone --branch feat/guardian-auto-review --single-branch https://github.com/weddle/oh-my-pi.git
 cd oh-my-pi
 bun setup
 bun dev
@@ -152,6 +152,22 @@ Fresh source builds require Bun 1.3.14 and the local Rust/N-API addon built by
 `bun setup`. macOS, Linux, and Windows are inherited upstream targets. Guardian
 has been exercised end-to-end on macOS; the other platforms have not yet
 received equivalent Guardian smoke coverage.
+
+### Updating this fork
+
+Guardian core updates are source-managed. `omp update`, `omp update --check`,
+and `omp update --force` intentionally exit nonzero rather than consult or
+install an upstream release; `omp update -l` still updates plugins. Startup
+checks for upstream omp releases are disabled by default.
+
+Update an existing checkout explicitly:
+
+```sh
+git pull --ff-only origin feat/guardian-auto-review
+bun setup
+```
+
+`bun setup` rebuilds the native addon and refreshes the linked `omp` executable.
 
 ## Verification
 
