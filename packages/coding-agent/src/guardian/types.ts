@@ -1,0 +1,147 @@
+/**
+ * Shared vocabulary for the one-shot guardian reviewer.
+ *
+ * The guardian is a second approval axis: tool policy decides *when* an action
+ * escalates, a `GuardianGate` can decide *who* reviews that escalation. The
+ * verdict shape matches the vendored Codex policy, which emits `critical` and
+ * derives its outcome from `user_authorization`
+ * (`src/prompts/guardian/policy_template.md:13-30,48-58`, Codex
+ * `guardian/mod.rs:61-68`). A three-level risk scale would not round-trip it.
+ */
+import type { Api, Model } from "@oh-my-pi/pi-ai";
+import type { ModelRegistry } from "../config/model-registry";
+import type { Settings } from "../config/settings";
+import type { SecretObfuscator } from "../secrets/obfuscator";
+import type { SessionManager } from "../session/session-manager";
+import type { ApprovalMode } from "../tools/approval";
+
+export type GuardianRisk = "low" | "medium" | "high" | "critical";
+export type GuardianUserAuthorization = "unknown" | "low" | "medium" | "high";
+
+/**
+ * The three external outcomes. Timeout, malformed output, a missing model or
+ * key, and a provider failure differ in `reason` and in audit, never in what
+ * the caller does: all of them block the action. Collapsing `unavailable` into
+ * `deny` would lose the difference between model judgment and infrastructure
+ * failure — and only real denials advance the breaker.
+ */
+export type GuardianOutcome =
+	| {
+			kind: "allow" | "deny";
+			risk: GuardianRisk;
+			userAuthorization: GuardianUserAuthorization;
+			/** Clamped for the primary agent / UI; audit keeps the full text. */
+			rationale: string;
+			reviewId: string;
+	  }
+	| { kind: "unavailable"; reason: string; reviewId: string };
+
+export interface GuardianReviewRequest {
+	toolCallId: string;
+	toolName: string;
+	/** Fully resolved arguments, exactly as the wrapper would execute them. */
+	resolvedArgs: Record<string, unknown>;
+	/** The tool's own escalation reason, e.g. a bash pattern match. */
+	escalationReason?: string;
+	approvalMode: ApprovalMode;
+	/** Caller cancellation. Raced against the review deadline, never replaced by it. */
+	signal?: AbortSignal;
+}
+
+export interface GuardianGateDeps {
+	settings: Settings;
+	modelRegistry: ModelRegistry;
+	sessionManager: SessionManager;
+	/** Live primary model used only for loud default-reviewer degradation. */
+	getPrimaryModel: () => Model<Api>;
+	/**
+	 * Present only when the session enabled secrets. The SDK constructs
+	 * `SecretObfuscator | undefined` inside the enabled-secrets path; when it is
+	 * undefined the gate skips masking rather than manufacturing an empty
+	 * obfuscator.
+	 */
+	obfuscator?: SecretObfuscator;
+	abortSession: (reason: string) => void;
+	appendDisplayOnlyMessage: (customType: string, content: string, details: Record<string, unknown>) => void;
+	isSubagent: boolean;
+}
+
+/** A reachable denial, as surfaced to `/auto-review` and to the appeal flow. */
+export interface GuardianDeniedAction {
+	reviewId: string;
+	toolCallId: string;
+	toolName: string;
+	/** Harness-generated one-liner. Never model prose, never raw transcript text. */
+	actionSummary: string;
+	/** SHA-256 fingerprint binding an appeal to this exact action. */
+	actionHash: string;
+	risk: GuardianRisk;
+	userAuthorization: GuardianUserAuthorization;
+	/** Full recorded rationale; display surfaces clamp it themselves. */
+	rationale: string;
+	/** ISO timestamp of the audit entry this was recovered from. */
+	timestamp: string;
+}
+
+/**
+ * `data` payload of a durable `guardian-verdict` custom entry. Custom entries
+ * are append-only and excluded from LLM context, so this is the record that
+ * answers "what could that have done?" from the session JSONL.
+ */
+export interface GuardianVerdictAudit {
+	reviewId: string;
+	toolCallId: string;
+	toolName: string;
+	outcome: "allow" | "deny" | "unavailable";
+	/** Set only for `unavailable`: `no-model`, `no-api-key`, `timeout`, … */
+	unavailableReason?: string;
+	risk?: GuardianRisk;
+	userAuthorization?: GuardianUserAuthorization;
+	/** Full model rationale, never clamped. */
+	rationale?: string;
+	escalationReason?: string;
+	approvalMode: ApprovalMode;
+	/** Obfuscated (when an obfuscator exists) and length-bounded argument JSON. */
+	argsPreview: string;
+	actionSummary: string;
+	actionHash: string;
+	/** `provider/id` actually dialed, or the unresolvable selector that was asked for. */
+	model: string;
+	/** True when the default reviewer was missing and the primary model stood in. */
+	degradedModel: boolean;
+	durationMs: number;
+	transcriptTruncated: boolean;
+	transcriptDegraded: boolean;
+	/** Verdict attempts spent, 0 when no model call was made. */
+	attempts: number;
+	appealConsumed: boolean;
+	isSubagent: boolean;
+}
+
+/** `data` payload of a durable `guardian-breaker` custom entry. */
+export interface GuardianBreakerAudit {
+	reviewId: string;
+	reason: string;
+	consecutiveDenials: number;
+	windowDenials: number;
+	windowSize: number;
+}
+
+/**
+ * Every guardian-authored session entry shares this prefix. The reviewer's own
+ * transcript builder drops `guardian-*` custom messages so a review never reads
+ * its own prior cards back as evidence.
+ */
+export const GUARDIAN_CUSTOM_TYPE_PREFIX = "guardian-";
+
+/** Durable per-review audit record. Not rendered, not in LLM context. */
+export const GUARDIAN_VERDICT_ENTRY_TYPE = "guardian-verdict";
+
+/** Durable record of a tripped denial breaker. */
+export const GUARDIAN_BREAKER_ENTRY_TYPE = "guardian-breaker";
+
+/** Display-only card rendered for every automatic approval. */
+export const GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE = "guardian-auto-approval";
+
+/** Display-only notice that the default reviewer was substituted. */
+export const GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE = "guardian-model-degraded";
