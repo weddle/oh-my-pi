@@ -78,11 +78,37 @@ flowchart LR
 
 Hard policy denies and provider safety checks stay ahead of Guardian. Guardian
 never bypasses either. The reviewer receives a bounded session transcript,
-secret-masked when the session has masking enabled, plus the resolved action
-as untrusted evidence; it has no tools of
-its own. An allow continues through the existing approved wrapper path,
-including extension vetoes. A denial or reviewer failure blocks only that
-action.
+secret-masked when the session has masking enabled, plus the exact resolved
+action as untrusted evidence. An allow continues through the existing approved
+wrapper path, including extension vetoes. A denial or reviewer failure blocks
+only that action.
+
+### Important Codex difference: no investigation tools
+
+> [!IMPORTANT]
+> Unlike Codex Guardian, this fork's Guardian **cannot inspect files or run
+> read-only checks before deciding**. Codex runs its reviewer as a locked-down,
+> read-only tool-capable session. This fork makes one schema-validated model
+> call with no reviewer tools. This is a meaningful parity limitation.
+
+The reviewer sees the exact arguments of the action currently awaiting
+approval, but referenced resources are not expanded automatically:
+
+| Action awaiting approval | What this Guardian sees | What it does not see |
+| --- | --- | --- |
+| `eval` with JavaScript or Python supplied inline | The complete submitted code and the other `eval` arguments. | Files that the code opens or executes by path. |
+| `bash` with inline code, such as `python3 -c '…'` or a heredoc | The complete shell command, including the inline program. | Files or network responses that the command accesses at runtime. |
+| `bash` executing `python3 goodorbad.py` | The complete command, working directory, timeout, and supplied environment arguments. | The current contents of `goodorbad.py`. |
+| `bash` executing an authored, downloaded, or pre-existing script | The command plus bounded transcript context about earlier activity. | The script contents merely because it was previously written, edited, downloaded, or already present. |
+
+Earlier tool calls are compressed in the review transcript—for example, a
+successful write may appear only as `write(goodorbad.py) ⇒ ok`—and older
+context may be truncated. Consequently, approval of
+`python3 goodorbad.py` means the reviewer accepted the execution request from
+the command and available context; it is **not an attestation that the reviewer
+inspected or approved the script's source**. When that missing evidence matters,
+the policy tells the reviewer to lean conservative, so this limitation can
+also cause denials that Codex could resolve by inspecting local state.
 
 ### Approval modes and Guardian
 
