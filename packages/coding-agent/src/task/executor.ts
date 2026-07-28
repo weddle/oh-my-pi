@@ -29,6 +29,7 @@ import type { CustomTool } from "../extensibility/custom-tools/types";
 import { runExtensionCompact, runExtensionSetModel } from "../extensibility/extensions/compact-handler";
 import { getSessionSlashCommands } from "../extensibility/extensions/get-commands-handler";
 import { buildSkillPromptMessage, type Skill } from "../extensibility/skills";
+import { GUARDIAN_BREAKER_REASON_PREFIX } from "../guardian/types";
 import type { HindsightSessionState } from "../hindsight/state";
 import type { LocalProtocolOptions } from "../internal-urls";
 import type { MCPManager } from "../mcp/manager";
@@ -856,7 +857,7 @@ export function createSubagentSettings(
 	});
 }
 
-export type AbortReason = "signal" | "terminate" | "timeout" | "budget";
+export type AbortReason = "signal" | "terminate" | "timeout" | "budget" | "guardian";
 
 const MAX_YIELD_TOOL_ERRORS = 6;
 
@@ -926,6 +927,7 @@ interface SubagentRunMonitor {
 	/** Whether the (attempted) abort counts as a cancelled run rather than an internal failure. */
 	isAbortedRun(): boolean;
 	requestAbort(reason: AbortReason): void;
+	requestGuardianAbort(reason: string): void;
 	failWithError(message: string): void;
 	abortActiveSession(): Promise<void>;
 	waitForActiveSessionAbort(): Promise<void>;
@@ -1026,6 +1028,7 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 	let budgetStopRequested = false;
 	let budgetStopAbortPromise: Promise<void> | undefined;
 	let terminalError: string | undefined;
+	let guardianAbortReason: string | undefined;
 	let consecutiveYieldToolErrors = 0;
 	let lastAssistantSalvageText: string | undefined;
 	let activeSessionAbortPromise: Promise<void> | undefined;
@@ -1086,6 +1089,10 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 	const failWithError = (message: string) => {
 		terminalError ??= message;
 		requestAbort("terminate");
+	};
+	const requestGuardianAbort = (reason: string) => {
+		guardianAbortReason ??= reason;
+		requestAbort("guardian");
 	};
 	// Yield turn-stop: a terminal yield recorded while owner async work is
 	// still pending is a scheduling pause, not run completion. Stop the
@@ -1160,6 +1167,9 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 		}
 		if (budgetStopRequested) {
 			return `Soft request budget exceeded (${progress.requests} requests; budget ${softRequestBudget})`;
+		}
+		if (guardianAbortReason) {
+			return guardianAbortReason;
 		}
 		return resolveSignalAbortReason();
 	};
@@ -1556,6 +1566,13 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 						}
 					}
 				}
+				if (
+					role === "assistant" &&
+					event.message?.stopReason === "aborted" &&
+					event.message.errorMessage?.startsWith(GUARDIAN_BREAKER_REASON_PREFIX)
+				) {
+					requestGuardianAbort(event.message.errorMessage);
+				}
 				// Extract and accumulate usage (prefer message.usage, fallback to event.usage)
 				const eventUsage = isRecord(event) && "usage" in event ? event.usage : undefined;
 				const messageUsage = getMessageUsage(event.message) || eventUsage;
@@ -1709,7 +1726,11 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 		runtimeLimitExceeded: () => runtimeLimitExceeded,
 		terminalError: () => terminalError,
 		hasExplicitAbortReason: () =>
-			abortReason === "signal" || runtimeLimitExceeded || budgetLimitExceeded || budgetStopRequested,
+			abortReason === "signal" ||
+			abortReason === "guardian" ||
+			runtimeLimitExceeded ||
+			budgetLimitExceeded ||
+			budgetStopRequested,
 		budgetStopRequested: () => budgetStopRequested,
 		waitForBudgetStop: () => budgetStopAbortPromise ?? Promise.resolve(),
 		yieldInvalidatedByAsync: () => yieldInvalidatedByAsync,
@@ -1735,8 +1756,13 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 		// the lifecycle can park the agent as resumable instead of killing it.
 		abortKind: () => abortReason ?? (budgetStopRequested ? "budget" : undefined),
 		isAbortedRun: () =>
-			abortReason === "signal" || runtimeLimitExceeded || budgetLimitExceeded || abortReason === undefined,
+			abortReason === "signal" ||
+			abortReason === "guardian" ||
+			runtimeLimitExceeded ||
+			budgetLimitExceeded ||
+			abortReason === undefined,
 		requestAbort,
+		requestGuardianAbort,
 		failWithError,
 		abortActiveSession,
 		waitForActiveSessionAbort,

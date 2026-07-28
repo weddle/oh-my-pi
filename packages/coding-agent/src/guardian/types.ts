@@ -148,6 +148,9 @@ export const GUARDIAN_VERDICT_ENTRY_TYPE = "guardian-verdict";
 /** Durable record of a tripped denial breaker. */
 export const GUARDIAN_BREAKER_ENTRY_TYPE = "guardian-breaker";
 
+/** Prefix carried by the aborted assistant turn when the denial breaker stops a session. */
+export const GUARDIAN_BREAKER_REASON_PREFIX = "Guardian denial breaker tripped:";
+
 /** Display-only card rendered for every automatic approval. */
 export const GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE = "guardian-auto-approval";
 

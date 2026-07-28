@@ -690,6 +690,29 @@ describe("runSubprocess yield reminders", () => {
 		expect(result.error).toBeUndefined();
 		expect(result.stderr).toBe("");
 	});
+	it("stops after a Guardian breaker abort instead of sending a yield reminder", async () => {
+		const prompts: string[] = [];
+		const reason = "Guardian denial breaker tripped: 3 consecutive denials, 3 of the last 3 reviews denied.";
+		const session = createMockSession(({ text, emit, state }) => {
+			prompts.push(text);
+			const aborted: AssistantMessage = {
+				...createAssistantStopMessage(""),
+				stopReason: "aborted",
+				errorMessage: reason,
+			};
+			state.messages.push(aborted);
+			emit({ type: "message_end", message: aborted });
+		});
+
+		mockCreateAgentSession(session);
+
+		const result = await runSubprocess({ ...baseOptions, id: "subagent-guardian-breaker" });
+
+		expect(prompts).toHaveLength(1);
+		expect(result.aborted).toBe(true);
+		expect(result.exitCode).toBe(1);
+		expect(result.abortReason).toBe(reason);
+	});
 	it("uses modelRegistry.authStorage when only options.modelRegistry is provided", async () => {
 		const session = createMockSession(({ emit }) => {
 			emit({

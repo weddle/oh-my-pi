@@ -30,6 +30,7 @@ import { buildGuardianTranscript } from "./transcript";
 import {
 	GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE,
 	GUARDIAN_BREAKER_ENTRY_TYPE,
+	GUARDIAN_BREAKER_REASON_PREFIX,
 	GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE,
 	GUARDIAN_VERDICT_ENTRY_TYPE,
 	type GuardianBreakerAudit,
@@ -579,7 +580,7 @@ export class GuardianGate {
 
 		this.#breakerTripped = true;
 		const reason =
-			`Guardian denial breaker tripped: ${this.#consecutiveDenials} consecutive denials, ` +
+			`${GUARDIAN_BREAKER_REASON_PREFIX} ${this.#consecutiveDenials} consecutive denials, ` +
 			`${windowDenials} of the last ${this.#recentReviews.length} reviews denied.`;
 		const breaker: GuardianBreakerAudit = {
 			reviewId: audit.reviewId,
