@@ -214,12 +214,67 @@ Never broadcast raw logs, speculative diagnoses, or routine completion.
    summary, and question set. Avoid interactive PAYG ping-pong except for
    contested high-severity findings.
 
-## 7. Model allocation rationale
+## 7. Quota-aware dispatch policy
 
-- **OpenAI carries supervision and volume** because 90% of its weekly quota
-  remained. Sol handles supervision, the security-critical wrapper worker, and
-  cutover; Luna handles low-risk mechanical propagation; Terra handles shared
-  bridge surfaces and regression integration.
+Provider quota is shared with other projects and interactive use. Available
+capacity is not a budget for this project to consume. The model assignments in
+this plan are sticky defaults, but Main must re-evaluate each new wave before
+dispatch rather than assuming the planning-time snapshot still applies.
+
+### Checkpoints
+
+Recheck quota immediately before:
+
+1. the initial W1/W2 kickoff;
+2. the W3–W8 fan-out after W2 and G1;
+3. W10 after B1 and B2;
+4. the post-W10 W11/R2 kickoff;
+5. the post-B3 W12/R3 kickoff; and
+6. any replacement dispatch after a provider rate-limit or availability error.
+
+At every checkpoint:
+
+- run `omp usage` for all authenticated provider windows;
+- when new Codex work is proposed, also run
+  `codexbar usage --provider codex --json` because `omp usage` may omit the
+  reinstated five-hour Codex window;
+- record used percentage, reset time, and data confidence for the shortest and
+  weekly windows in the wave summary;
+- treat a missing or `null` short-window value as unknown, never as unused; and
+- compare the proposed worker count and effort with the need to preserve quota
+  for unrelated projects and interactive sessions.
+
+Use 35% remaining in the shortest reported window and 25% remaining in a
+weekly window as working reserve targets, not entitlements for this project.
+If the proposed wave could cross either reserve, adjust in this order:
+
+1. stagger new same-provider workers or reduce their concurrency;
+2. delay non-critical work until the relevant reset;
+3. move only not-yet-started, low-context mechanical work to an already
+   suitable provider lane; then
+4. lower effort only for non-security-critical work whose acceptance contract
+   remains fully covered.
+
+Do not interrupt or swap an active worker merely because another provider has
+more quota. Preserve the Fable W1→W7 and Opus W8→W9 persistent lanes unless
+their provider is unavailable or rate-limited beyond the checkpoint. Avoid
+reassigning a job for small quota movements that do not threaten a reserve:
+cache reuse, accumulated context, and ownership continuity outweigh marginal
+capacity differences.
+
+When Codex's five-hour value remains unknown, cap a new wave at two concurrent
+Codex workers and reserve Sol xhigh capacity for W2, W10, B3, and B4. Main
+records the observed quota and any allocation decision—including “no
+change”—before dispatch.
+
+## 8. Model allocation rationale
+
+- **OpenAI owns the Sol-led critical path, not an unconditional volume pool.**
+  Its weekly and reinstated five-hour windows are rechecked under §7 before
+  every major kickoff. Sol handles supervision, the security-critical wrapper
+  worker, and cutover; Luna handles low-risk mechanical propagation; Terra
+  handles shared bridge surfaces and regression integration. New Codex work is
+  staggered when the short-window value is constrained or unknown.
 - **Opus xhigh owns one cohesive hard subsystem.** Its exact xhigh Agentic score
   was strongest among the selected effort records, and its 1M context avoids a
   lossy handoff across reviewer lifecycle and concurrency state.
@@ -238,10 +293,11 @@ Never broadcast raw logs, speculative diagnoses, or routine completion.
   stronger cheap-volume evidence. **GLM and DeepSeek are unused** because they
   are unauthorized PAYG lanes for this workload and add no required capability.
 
-## 8. Rejected alternatives
+## 9. Rejected alternatives
 
 - **Opus as Main:** rejected because Sol has materially better coordination
-  latency, more available quota, and sufficient context under compaction.
+  latency and sufficient context under compaction. Quota is now handled by the
+  checkpoint policy rather than assumed from the planning snapshot.
 - **Main absorbs W2:** rejected to preserve implementer/validator independence
   at B1 and keep the hub responsive. Literal S0 signatures address handoff risk.
 - **Split W7:** rejected because the inspection factory and containment wrapper
@@ -258,7 +314,7 @@ Never broadcast raw logs, speculative diagnoses, or routine completion.
 - **Broadcast-heavy coordination:** rejected because status chatter increases
   context contamination without resolving shared contracts.
 
-## 9. Completion contract
+## 10. Completion contract
 
 The work is complete only when all seven authoritative-plan commits have landed
 in order, every focused test group and acceptance-matrix row has evidence, the
