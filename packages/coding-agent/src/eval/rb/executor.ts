@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import type { AgentToolContext } from "@oh-my-pi/pi-agent-core";
 import { getProjectDir, logger } from "@oh-my-pi/pi-utils";
-import type { ToolSession } from "../../tools";
 import {
 	attachSessionOwner,
 	buildManagedKernelEnv,
@@ -68,6 +68,8 @@ export interface RubyExecutorOptions {
 	 * omitted, the bridge env vars are not injected and `tool.foo(...)` raises.
 	 */
 	toolSession?: ToolSession;
+	/** Trusted outer eval context for nested session-tool dispatch. */
+	context?: AgentToolContext;
 	/** Callback for status events emitted by tool bridge invocations. */
 	emitStatus?: (event: JsStatusEvent) => void;
 	/** Live status events streamed as they are emitted. */

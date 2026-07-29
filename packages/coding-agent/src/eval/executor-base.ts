@@ -1,3 +1,4 @@
+import type { AgentToolContext } from "@oh-my-pi/pi-agent-core";
 import { logger } from "@oh-my-pi/pi-utils";
 import { Settings } from "../config/settings";
 import { OutputSink } from "../session/streaming-output";
@@ -31,6 +32,8 @@ export interface KernelExecutorBaseOptions {
 	signal?: AbortSignal;
 	onStatus?: (event: JsStatusEvent) => void;
 	emitStatus?: (event: JsStatusEvent) => void;
+	/** Trusted outer eval context for nested session-tool dispatch. */
+	context?: AgentToolContext;
 	toolSession?: ToolSession;
 	bridgeSessionId?: string;
 	artifactId?: string;
@@ -393,6 +396,7 @@ export async function executeWithKernelBase<
 		options?.toolSession && options?.bridgeSessionId
 			? registerPyToolBridge(options.bridgeSessionId, runId, {
 					toolSession: options.toolSession,
+					parentContext: options.context,
 					signal: abortShield.signal,
 					emitStatus,
 					abortRequested: () => {

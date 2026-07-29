@@ -71,8 +71,8 @@ The source of `ExecutorBackendExecOptions` is **`src/eval/backend.ts`**, not `ex
 | W1→W7 | Fable | `src/guardian/transcript.ts`, `src/guardian/prompt.ts`, needed formatter exports; then reviewer capability factory/boundary and its tests |
 | W2 | Sol | `src/tools/context.ts`, `src/tools/approval.ts`, `src/extensibility/extensions/wrapper.ts`, wrapper/approval tests |
 | W3 | Luna | `src/tools/write.ts` and mounted-device tests |
-| W4 | Terra | `src/eval/backend.ts`, `src/eval/js/tool-bridge.ts`, `src/eval/js/context-manager.ts`, `src/eval/js/index.ts`, `src/tools/eval.ts`, `src/eval/completion-bridge.ts` fallout |
-| W5 | Luna | `src/eval/py/tool-bridge.ts` and Python/Ruby/Julia option plumbing only |
+| W4 | Terra | `src/eval/backend.ts`, `src/eval/js/tool-bridge.ts`, `src/eval/js/context-manager.ts`, `src/eval/js/index.ts`, `src/eval/js/executor.ts`, `src/tools/eval.ts`, `src/eval/completion-bridge.ts` fallout |
+| W5 | Luna | `src/eval/py/tool-bridge.ts`, the required context plumbing in `src/eval/executor-base.ts`, and Python/Ruby/Julia index option plumbing only |
 | W6 | Terra | confirmed browser/cmux nested bridge callers only |
 | W8→W9 | Opus | `src/guardian/review-session.ts`, reviewer runtime/session tests |
 | W11 | Terra | regression tests; cross-cut production fixes route to Main |
@@ -96,3 +96,5 @@ At B3, additionally run the repository root Biome check, the existing Guardian-f
 ## Wave 1 quota checkpoint
 
 Observed 2026-07-29: Anthropic five-hour window 0% used; seven-day 37% used (63% remaining; reset in 2d20h); Fable seven-day 23% used (77% remaining; same reset). Codex weekly and Spark weekly windows 0% used (reset 2026-08-05). `codexbar` reports `primary: null`, so the Codex short window is **unknown** despite exact weekly data. Allocation: no change to the staffing plan; start one Fable W1 and one Sol W2 only. This stays within the two-new-Codex-worker cap and reserves Sol xhigh capacity for W2, W10, B3, and B4.
+
+User authorization (2026-07-29): lift the temporary two-new-Codex-worker cap for integration work and preserve the original W3–W6 lane assignments; limit concurrent Sol work only. This supersedes the conservative unknown-short-window constraint above.

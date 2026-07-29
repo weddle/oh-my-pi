@@ -1,10 +1,15 @@
-import { afterAll, describe, expect, it } from "bun:test";
-import type { AgentTool, AgentToolResult } from "@oh-my-pi/pi-agent-core";
+import { afterAll, describe, expect, expectTypeOf, it } from "bun:test";
+import type { AgentTool, AgentToolContext, AgentToolResult } from "@oh-my-pi/pi-agent-core";
+import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import { ExtensionToolWrapper } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
+import type { JuliaExecutorOptions } from "@oh-my-pi/pi-coding-agent/eval/jl/executor";
+import type { RubyExecutorOptions } from "@oh-my-pi/pi-coding-agent/eval/rb/executor";
 import {
 	disposePyToolBridge,
 	ensurePyToolBridge,
 	registerPyToolBridge,
 } from "@oh-my-pi/pi-coding-agent/eval/py/tool-bridge";
+import type { ToolApprovalGrant } from "@oh-my-pi/pi-coding-agent/tools/context";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
 
@@ -26,6 +31,21 @@ function makeFakeTool(name: string, calls: FakeCall[], result: AgentToolResult):
 		},
 	} as unknown as AgentTool;
 	return tool;
+}
+
+function trustedContext(): AgentToolContext {
+	return {} as AgentToolContext;
+}
+
+function approvalGrant(): ToolApprovalGrant {
+	return {
+		rootToolCallId: "python-root",
+		parentToolCallId: "python-root",
+		maxTier: "exec",
+		approvalMode: "ask",
+		source: "human",
+		coverage: { coveredCallIds: new Set(), overflowCount: 0 },
+	};
 }
 
 function makeSession(tools: Map<string, AgentTool>): ToolSession {
@@ -59,7 +79,10 @@ describe("Python tool bridge HTTP server", () => {
 		});
 		const session = makeSession(new Map([["read", readTool]]));
 		const info = await ensurePyToolBridge();
-		const unregister = registerPyToolBridge("test-session-1", "run-1", { toolSession: session });
+		const unregister = registerPyToolBridge("test-session-1", "run-1", {
+			toolSession: session,
+			parentContext: trustedContext(),
+		});
 		try {
 			const res = await call(info, {
 				session: "test-session-1",
@@ -101,7 +124,10 @@ describe("Python tool bridge HTTP server", () => {
 				}) as unknown as AgentTool,
 		} as unknown as ToolSession;
 		const info = await ensurePyToolBridge();
-		const unregister = registerPyToolBridge("err-session", "run-err", { toolSession: session });
+		const unregister = registerPyToolBridge("err-session", "run-err", {
+			toolSession: session,
+			parentContext: trustedContext(),
+		});
 		try {
 			const res = await call(info, { session: "err-session", run: "run-err", name: "boom", args: {} });
 			expect(res.status).toBe(200);
@@ -138,6 +164,7 @@ describe("Python tool bridge HTTP server", () => {
 		const statusEvents: Array<{ op: string }> = [];
 		const unregister = registerPyToolBridge("status-session", "run-status", {
 			toolSession: session,
+			parentContext: trustedContext(),
 			emitStatus: event => statusEvents.push(event),
 		});
 		try {
@@ -153,5 +180,83 @@ describe("Python tool bridge HTTP server", () => {
 		} finally {
 			unregister();
 		}
+	});
+	it("carries the inherited grant through Python into a wrapped tool call", async () => {
+		const grant = approvalGrant();
+		let executionContext: AgentToolContext | undefined;
+		const tool = {
+			name: "dangerous",
+			label: "Dangerous",
+			description: "A test wrapped tool",
+			parameters: { type: "object" },
+			approval: { tier: "exec", reason: "requires elevated authorization" },
+			async execute(
+				_toolCallId: string,
+				_args: unknown,
+				_signal?: AbortSignal,
+				_onUpdate?: unknown,
+				context?: AgentToolContext,
+			): Promise<AgentToolResult> {
+				executionContext = context;
+				return { content: [{ type: "text", text: "wrapped result" }] };
+			},
+		} as unknown as AgentTool;
+		const wrapped = new ExtensionToolWrapper(
+			tool,
+			{ hasUI: () => false, hasHandlers: () => false } as unknown as ExtensionRunner,
+		);
+		const session = makeSession(new Map([["dangerous", wrapped]]));
+		const info = await ensurePyToolBridge();
+		const unregister = registerPyToolBridge("wrapped-session", "run-wrapped", {
+			toolSession: session,
+			parentContext: {
+				settings: { get: (key: string) => (key === "tools.approvalMode" ? "ask" : {}) },
+				approvalGrant: grant,
+			} as unknown as AgentToolContext,
+		});
+		try {
+			const res = await call(info, {
+				session: "wrapped-session",
+				run: "run-wrapped",
+				name: "dangerous",
+				args: {},
+			});
+			expect(await res.json()).toEqual({ ok: true, value: "wrapped result" });
+			expect(executionContext?.approvalGrant).toMatchObject({
+				maxTier: "exec",
+				source: "inherited",
+			});
+		} finally {
+			unregister();
+		}
+	});
+
+	it("fails closed when the Python bridge has no trusted parent context", async () => {
+		const tool = makeFakeTool("read", [], { content: [{ type: "text", text: "unreachable" }] });
+		const session = makeSession(new Map([["read", tool]]));
+		const info = await ensurePyToolBridge();
+		const unregister = registerPyToolBridge("context-free", "run-context-free", {
+			toolSession: session,
+			parentContext: undefined,
+		});
+		try {
+			const res = await call(info, {
+				session: "context-free",
+				run: "run-context-free",
+				name: "read",
+				args: {},
+			});
+			expect(await res.json()).toEqual({
+				ok: false,
+				error: "Nested tool dispatch requires a trusted parent context",
+			});
+		} finally {
+			unregister();
+		}
+	});
+
+	it("exposes parent context on Ruby and Julia executor options", () => {
+		expectTypeOf<RubyExecutorOptions["context"]>().toEqualTypeOf<AgentToolContext | undefined>();
+		expectTypeOf<JuliaExecutorOptions["context"]>().toEqualTypeOf<AgentToolContext | undefined>();
 	});
 });

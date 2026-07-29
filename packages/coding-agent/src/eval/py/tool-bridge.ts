@@ -7,12 +7,15 @@
  * `ToolSession` registered for the current execution and forwards to the same
  * `callSessionTool` implementation the JS bridge uses.
  */
+import type { AgentToolContext } from "@oh-my-pi/pi-agent-core";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ToolSession } from "../../tools";
 import { callSessionTool, type JsStatusEvent } from "../js/tool-bridge";
 
 export interface PyToolBridgeEntry {
 	toolSession: ToolSession;
+	/** Trusted outer eval context for nested session-tool dispatch. */
+	parentContext: AgentToolContext | undefined;
 	signal?: AbortSignal;
 	emitStatus?: (event: JsStatusEvent) => void;
 	abortRequested?: () => boolean;
@@ -49,6 +52,7 @@ async function callSessionToolPromptOnAbort(name: string, args: unknown, entry: 
 	}
 	const call = callSessionTool(name, args, {
 		session: entry.toolSession,
+		parentContext: entry.parentContext,
 		signal: entry.signal,
 		emitStatus: entry.emitStatus,
 	});
