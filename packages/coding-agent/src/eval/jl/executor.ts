@@ -2,6 +2,7 @@ import * as path from "node:path";
 
 import type { AgentToolContext } from "@oh-my-pi/pi-agent-core";
 import { getProjectDir, logger } from "@oh-my-pi/pi-utils";
+import type { ToolSession } from "../../tools";
 import { attachSessionOwner, createCancelledKernelResult, executeWithKernelBase } from "../executor-base";
 import { ensurePyToolBridge, type PyToolBridgeInfo } from "../py/tool-bridge";
 import type { EvalDisplayOutput, EvalStatusEvent } from "../types";

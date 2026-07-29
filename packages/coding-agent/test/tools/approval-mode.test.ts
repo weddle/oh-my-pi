@@ -78,10 +78,10 @@ describe("nested approval primitives", () => {
 		const child = deriveChildToolContext(parent);
 
 		expect(child).not.toBe(parent);
-		expect(child.sessionManager).toBe(sessionManager);
-		expect(child.modelRegistry).toBe(modelRegistry);
-		expect(child.settings).toBe(settings);
-		expect(child.guardian).toBe(guardian);
+		expect(Object.is(child.sessionManager, sessionManager)).toBe(true);
+		expect(Object.is(child.modelRegistry, modelRegistry)).toBe(true);
+		expect(Object.is(child.settings, settings)).toBe(true);
+		expect(Object.is(child.guardian, guardian)).toBe(true);
 		expect(child.autoApprove).toBe(true);
 		expect(child.approvalGrant).toBe(grant);
 		expect(child).not.toHaveProperty("toolCall");

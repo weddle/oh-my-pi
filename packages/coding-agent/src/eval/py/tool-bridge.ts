@@ -102,7 +102,7 @@ async function startServer(): Promise<BridgeServer> {
 				return Response.json({ ok: false, error: "Missing session/run/name" }, { status: 400 });
 			}
 			const registrationKey = bridgeRegistrationKey(sessionId, runId);
-			const entry = registrations.get(registrationKey) ?? registrations.get(sessionId);
+			const entry = registrations.get(registrationKey);
 			if (!entry) {
 				return Response.json(
 					{ ok: false, error: `No active Python tool bridge session: ${registrationKey}` },

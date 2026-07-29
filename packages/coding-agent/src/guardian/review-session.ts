@@ -52,7 +52,12 @@ import { deobfuscateToolArguments, obfuscateProviderContext, type SecretObfuscat
 import type { ReadonlySessionManager } from "../session/session-manager";
 import { renderGuardianSystemPrompt } from "./policy";
 import { buildGuardianUserPrompt, formatGuardianPlannedAction, type GuardianAppealContext } from "./prompt";
-import { buildGuardianTranscript, type GuardianTranscriptCursor, type GuardianTranscriptMode } from "./transcript";
+import {
+	buildGuardianTranscript,
+	escapeGuardianBoundaryMarkers,
+	type GuardianTranscriptCursor,
+	type GuardianTranscriptMode,
+} from "./transcript";
 import {
 	GUARDIAN_VERDICT_ENTRY_TYPE,
 	GUARDIAN_VERDICT_TOOL_DESCRIPTION,
@@ -261,7 +266,7 @@ export interface GuardianReviewSessionOptions {
 	 */
 	providerSessionId: string;
 	/** Per-call credential resolver, scoped to the reviewer session by the caller. */
-	getApiKey: (model: Model<Api>) => Promise<ApiKey | undefined> | ApiKey | undefined;
+	getApiKey: (model: Model<Api>, providerSessionId: string) => Promise<ApiKey | undefined> | ApiKey | undefined;
 	/** Live parent cwd, re-read per provider call so a session move is reflected. */
 	getCwd?: () => string | undefined;
 	/** Present only when the session enabled secrets; absent means no masking. */
@@ -754,7 +759,7 @@ export class GuardianReviewSession {
 			sessionId: this.#providerSessionId,
 			promptCacheKey: this.#providerSessionId,
 			providerSessionState: this.#providerSessionState,
-			getApiKey: () => this.#options.getApiKey(model),
+			getApiKey: () => this.#options.getApiKey(model, this.#providerSessionId),
 			cwdResolver: this.#options.getCwd,
 			// Redact every outbound message — bounded transcript, reviewer prose,
 			// and inspection evidence alike — on the way to each provider request.
@@ -892,6 +897,8 @@ export interface GuardianReviewerCapabilities {
 	toolNames: string[];
 	/** Generated capability block naming exactly {@link toolNames}. */
 	capabilityText: string;
+	/** Realpath-resolved cwd and configured roots that define safe warm reuse. */
+	reuseRoots: string[];
 }
 
 export interface GuardianReviewManagerDeps {
@@ -1083,7 +1090,11 @@ export class GuardianReviewSessionManager {
 			// same deadline: discard the reviewer's messages and provider identity,
 			// rebuild from the current full parent transcript, re-attach the ledger.
 			// A second overflow keeps its failure and fails closed.
-			if (attempt.failure?.kind === "context-overflow" && !deadlineSignal.aborted) {
+			if (
+				attempt.failure?.kind === "context-overflow" &&
+				!deadlineSignal.aborted &&
+				!input.request.signal?.aborted
+			) {
 				this.#reprime(selection);
 				attempt = await this.#runPrompted(selection, input, capabilities, deadlineSignal);
 			}
@@ -1097,6 +1108,10 @@ export class GuardianReviewSessionManager {
 					toolName: input.request.toolName,
 					hadVerdict: result.verdict !== undefined,
 				});
+				if (selection.isTrunk && this.#trunk?.session === selection.session) {
+					this.#trunk = undefined;
+					selection.session.dispose("stale guardian reviewer discarded");
+				}
 				return { ...result, verdict: undefined, failure: { kind: "stale-session", reason: "stale-session" } };
 			}
 			if (result.verdict && selection.isTrunk) this.#commit(selection, cursor);
@@ -1118,6 +1133,10 @@ export class GuardianReviewSessionManager {
 		// A primed conversation always resyncs from the current full branch; a warm
 		// one asks for a delta and the builder downgrades an invalid cursor itself.
 		const transcript = buildGuardianTranscript(sessionManager, selection.cursor ? { cursor: selection.cursor } : {});
+		if (transcript.mode === "resync" && !selection.primed) {
+			this.#reprime(selection);
+			return await this.#runPrompted(selection, input, capabilities, deadlineSignal);
+		}
 		const action = formatGuardianPlannedAction(input.request);
 		const reviewPrompt = mask(
 			buildGuardianUserPrompt({
@@ -1183,10 +1202,8 @@ export class GuardianReviewSessionManager {
 	 */
 	async #select(reuseKey: string, model: Model<Api>): Promise<GuardianSelection> {
 		const previous = this.#selectionLock;
-		let release = (): void => {};
-		this.#selectionLock = new Promise<void>(resolve => {
-			release = resolve;
-		});
+		const { promise, resolve } = Promise.withResolvers<void>();
+		this.#selectionLock = promise;
 		await previous;
 		try {
 			const trunk = this.#trunk;
@@ -1220,7 +1237,7 @@ export class GuardianReviewSessionManager {
 				resynced: false,
 			};
 		} finally {
-			release();
+			resolve();
 		}
 	}
 
@@ -1252,11 +1269,10 @@ export class GuardianReviewSessionManager {
 	}
 
 	#createSession(model: Model<Api>, initialMessages: AgentMessage[] | undefined): GuardianReviewSession {
-		const providerSessionId = this.#mintProviderSessionId();
 		return new GuardianReviewSession({
 			model,
-			providerSessionId,
-			getApiKey: reviewerModel => this.#deps.getApiKey(reviewerModel, providerSessionId),
+			providerSessionId: this.#mintProviderSessionId(),
+			getApiKey: (reviewerModel, providerSessionId) => this.#deps.getApiKey(reviewerModel, providerSessionId),
 			getCwd: () => this.#deps.sessionManager.getCwd(),
 			obfuscator: this.#deps.obfuscator,
 			streamFn: this.#deps.streamFn,
@@ -1355,8 +1371,7 @@ export class GuardianReviewSessionManager {
 			`reasoning=${reasoning}`,
 			`policy=${this.#policyDigest}`,
 			`session=${this.#deps.sessionManager.getSessionId()}`,
-			`cwd=${this.#deps.sessionManager.getCwd()}`,
-			`roots=${(this.#deps.getAdditionalDirectories?.() ?? []).join("|")}`,
+			`roots=${capabilities.reuseRoots.join("|")}`,
 			`boundary=${GUARDIAN_REVIEWER_BOUNDARY_CONTRACT_VERSION}`,
 			`tools=${capabilities.toolNames.join(",")}`,
 			`schemas=${schemas.join("|")}`,
@@ -1411,10 +1426,16 @@ export class GuardianReviewSessionManager {
 			if (!isRecord(data)) continue;
 			const { reviewId, actionHash, actionSummary, outcome, appealConsumed } = data;
 			if (typeof reviewId !== "string" || typeof actionHash !== "string" || typeof outcome !== "string") continue;
-			const summary = typeof actionSummary === "string" ? actionSummary : "";
+			if (outcome !== "allow" && outcome !== "deny" && outcome !== "unavailable") continue;
+			const cleanReviewId = escapeGuardianBoundaryMarkers(reviewId).replace(/\s+/g, " ").trim();
+			const cleanActionHash = escapeGuardianBoundaryMarkers(actionHash).replace(/\s+/g, " ").trim();
+			const summary =
+				typeof actionSummary === "string"
+					? escapeGuardianBoundaryMarkers(actionSummary).replace(/\s+/g, " ").trim()
+					: "";
 			records.push({
-				reviewId,
-				actionHash,
+				reviewId: cleanReviewId,
+				actionHash: cleanActionHash,
 				actionSummary:
 					summary.length > GUARDIAN_LEDGER_SUMMARY_MAX_CHARS
 						? `${summary.slice(0, GUARDIAN_LEDGER_SUMMARY_MAX_CHARS - 1)}…`
@@ -1470,13 +1491,14 @@ function bound(text: string): string {
 /** Sleep that resolves early when the review's combined signal aborts. */
 function sleepWithin(ms: number, signal: AbortSignal): Promise<void> {
 	if (ms <= 0 || signal.aborted) return Promise.resolve();
-	return new Promise<void>(resolve => {
-		const done = (): void => {
-			clearTimeout(timer);
-			signal.removeEventListener("abort", done);
-			resolve();
-		};
-		const timer: NodeJS.Timeout = setTimeout(done, ms);
-		signal.addEventListener("abort", done, { once: true });
-	});
+	const { promise, resolve } = Promise.withResolvers<void>();
+	let timer: NodeJS.Timeout;
+	const done = (): void => {
+		clearTimeout(timer);
+		signal.removeEventListener("abort", done);
+		resolve();
+	};
+	timer = setTimeout(done, ms);
+	signal.addEventListener("abort", done, { once: true });
+	return promise;
 }

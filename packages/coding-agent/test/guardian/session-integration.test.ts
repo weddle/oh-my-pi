@@ -15,15 +15,19 @@
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { Agent } from "@oh-my-pi/pi-agent-core";
-import * as ai from "@oh-my-pi/pi-ai";
-import { type AssistantMessage, type Context, Effort, type Model, type Usage } from "@oh-my-pi/pi-ai";
+import { Effort, type Model } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Snowflake, TempDir } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../../src/config/model-registry";
 import { Settings } from "../../src/config/settings";
-import { GuardianGate } from "../../src/guardian/gate";
+import { GUARDIAN_DEFAULT_MODEL, GuardianGate } from "../../src/guardian/gate";
+import {
+	type GuardianManagerReviewInput,
+	type GuardianManagerReviewResult,
+	GuardianReviewSessionManager,
+} from "../../src/guardian/review-session";
 import {
 	GUARDIAN_APPEAL_MESSAGE_TYPE,
 	GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE,
@@ -39,17 +43,6 @@ import type { CustomMessage } from "../../src/session/messages";
 import { buildSessionContext, type SessionContext } from "../../src/session/session-context";
 import type { SessionEntry } from "../../src/session/session-entries";
 import { SessionManager } from "../../src/session/session-manager";
-
-const BASE_TIME = Date.UTC(2026, 0, 1);
-
-const ZERO_USAGE: Usage = {
-	input: 0,
-	output: 0,
-	cacheRead: 0,
-	cacheWrite: 0,
-	totalTokens: 0,
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-};
 
 /** The Codex default reviewer, as the catalog surfaces it after Step 1. */
 const AUTO_REVIEW_MODEL: Model = {
@@ -72,50 +65,64 @@ const AUTO_REVIEW_MODEL: Model = {
 const PRIMARY_MODEL = getBundledModel("anthropic", "claude-sonnet-4-5")!;
 const SWITCHED_MODEL = getBundledModel("anthropic", "claude-haiku-4-5")!;
 
-interface CompletionCall {
+interface ReviewCall {
 	model: Model;
-	context: Context;
+	input: GuardianManagerReviewInput;
 }
 
-/** Script the reviewer's one-shot completions; the primary turn uses the mock streamFn. */
-function scriptCompletions(responses: AssistantMessage[]): CompletionCall[] {
-	const calls: CompletionCall[] = [];
-	vi.spyOn(ai, "completeSimple").mockImplementation(async (model, context) => {
-		calls.push({ model: model as Model, context });
-		const next = responses.shift();
-		if (!next) throw new Error("guardian made an unscripted completion call");
-		return next;
-	});
-	return calls;
-}
-
-function verdictMessage(outcome: "allow" | "deny", risk = "low", rationale = "narrow, reversible"): AssistantMessage {
+function reviewerResult(
+	outcome: "allow" | "deny",
+	options: {
+		risk?: "low" | "medium" | "high" | "critical";
+		rationale?: string;
+		reviewSessionKind?: "trunk-new" | "trunk-reused" | "ephemeral";
+		transcriptMode?: "full" | "delta" | "resync";
+	} = {},
+): GuardianManagerReviewResult {
 	return {
-		role: "assistant",
-		content: [
-			{
-				type: "toolCall",
-				id: "tc-1",
-				name: "guardian_verdict",
-				arguments: {
-					risk_level: risk,
-					user_authorization: outcome === "allow" ? "high" : "unknown",
-					outcome,
-					rationale,
-				},
-			},
-		],
-		api: "openai-responses",
-		provider: "openai",
-		model: "reviewer",
-		usage: ZERO_USAGE,
-		stopReason: "toolUse",
-		timestamp: BASE_TIME,
+		verdict: {
+			risk_level: options.risk ?? (outcome === "allow" ? "low" : "high"),
+			user_authorization: outcome === "allow" ? "high" : "unknown",
+			outcome,
+			rationale: options.rationale ?? "narrow, reversible",
+		},
+		stats: {
+			providerTurns: 1,
+			reviewAttempts: 1,
+			inspectionCalls: 0,
+			inspectionTrace: [],
+			durationMs: 1,
+		},
+		reviewSessionKind: options.reviewSessionKind ?? "trunk-new",
+		transcriptMode: options.transcriptMode ?? "full",
+		transcriptTruncated: false,
+		transcriptDegraded: false,
+		actionTruncated: false,
+		ledgerRecords: 0,
 	};
 }
 
-function denials(count: number): AssistantMessage[] {
-	return Array.from({ length: count }, () => verdictMessage("deny", "high", "irreversible without a stated goal"));
+function denials(count: number): GuardianManagerReviewResult[] {
+	return Array.from({ length: count }, () =>
+		reviewerResult("deny", { rationale: "irreversible without a stated goal" }),
+	);
+}
+
+/**
+ * Gate integration owns its call into the session manager, not provider-loop
+ * mechanics. The manager's real mock-model runtime is covered in
+ * review-session.test.ts; this prototype spy keeps these tests at the public
+ * Gate/session boundary without reviving the deleted one-shot transport.
+ */
+function scriptReviews(responses: GuardianManagerReviewResult[]): ReviewCall[] {
+	const calls: ReviewCall[] = [];
+	vi.spyOn(GuardianReviewSessionManager.prototype, "review").mockImplementation(async input => {
+		calls.push({ model: input.model, input });
+		const next = responses.shift();
+		if (!next) throw new Error("guardian made an unscripted session-manager review");
+		return next;
+	});
+	return calls;
 }
 
 function reviewRequest(overrides: Partial<GuardianReviewRequest> = {}): GuardianReviewRequest {
@@ -127,11 +134,6 @@ function reviewRequest(overrides: Partial<GuardianReviewRequest> = {}): Guardian
 		approvalMode: "write",
 		...overrides,
 	};
-}
-
-function userPromptOf(call: CompletionCall): string {
-	const first = call.context.messages[0];
-	return typeof first?.content === "string" ? first.content : "";
 }
 
 function customTypesIn(context: SessionContext): string[] {
@@ -225,6 +227,8 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
 		modelRegistry: reviewerRegistry,
 		sessionManager,
 		getPrimaryModel: () => agent.state.model,
+		createReviewerCapabilities: async () => ({ tools: [], toolNames: [], capabilityText: "", reuseRoots: [] }),
+		getAdditionalDirectories: () => [],
 		abortSession: reason => {
 			void session.abort({ reason });
 		},
@@ -297,7 +301,7 @@ describe("guardian enablement on a live session", () => {
 
 	it("enables headless auto for an explicit role and still fails that review closed", async () => {
 		const h = await harness({ reviewerModels: [PRIMARY_MODEL], roles: { guardian: "nowhere/missing-reviewer" } });
-		const calls = scriptCompletions([]);
+		const calls = scriptReviews([]);
 
 		// Enablement and resolution are separate concerns: the surface stays on,
 		// and a named-but-missing reviewer blocks the action instead of quietly
@@ -311,7 +315,9 @@ describe("guardian enablement on a live session", () => {
 describe("guardian display-only cards on a live session", () => {
 	it("renders the approval card live and on reload but never in provider context", async () => {
 		const h = await harness();
-		scriptCompletions([verdictMessage("allow")]);
+		const reviews = scriptReviews([
+			reviewerResult("allow", { reviewSessionKind: "trunk-new", transcriptMode: "full" }),
+		]);
 		// Session fan-out is asynchronous, so await the real event instead of a delay.
 		const cardRendered = Promise.withResolvers<boolean>();
 		const unsubscribe = h.session.subscribe(event => {
@@ -339,6 +345,18 @@ describe("guardian display-only cards on a live session", () => {
 		expect(customTypesIn(rebuildAfterResume(h.sessionManager, { transcript: true }))).toEqual([
 			GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE,
 		]);
+		// The durable audit is rebuilt from serialized entries alongside the
+		// display card; neither artifact reaches the primary provider context.
+		const persistedAudit = JSON.parse(JSON.stringify(auditsIn(h.sessionManager)[0])) as GuardianVerdictAudit;
+		expect(persistedAudit).toMatchObject({
+			outcome: "allow",
+			reviewSessionKind: "trunk-new",
+			transcriptMode: "full",
+			attempts: 1,
+			reviewAttempts: 1,
+			inspectionCalls: 0,
+		});
+		expect(reviews[0].input.request).toMatchObject({ toolCallId: "call-1", toolName: "bash" });
 		// The primary agent's own message list never received it. A `message_end`
 		// on the card is exactly what would have put it here.
 		expect(h.agent.state.messages).toHaveLength(0);
@@ -346,10 +364,21 @@ describe("guardian display-only cards on a live session", () => {
 
 	it("pins an interactively accepted primary model as the session reviewer", async () => {
 		const h = await harness({ reviewerModels: [PRIMARY_MODEL] });
-		const calls = scriptCompletions([verdictMessage("allow"), verdictMessage("allow")]);
+		let fallbackPrompt: { missingReviewer: string; primaryModel: string } | undefined;
+		const calls = scriptReviews([
+			reviewerResult("allow", { reviewSessionKind: "trunk-new", transcriptMode: "full" }),
+			reviewerResult("allow", { reviewSessionKind: "trunk-reused", transcriptMode: "delta" }),
+		]);
 
-		const preparation = await h.gate.prepareReviewer(async () => "use-primary");
+		const preparation = await h.gate.prepareReviewer(async prompt => {
+			fallbackPrompt = prompt;
+			return "use-primary";
+		});
 		expect(preparation).toBe("guardian");
+		expect(fallbackPrompt).toEqual({
+			missingReviewer: GUARDIAN_DEFAULT_MODEL,
+			primaryModel: `${PRIMARY_MODEL.provider}/${PRIMARY_MODEL.id}`,
+		});
 		await h.gate.review(reviewRequest());
 		expect(calls[0].model.id).toBe(PRIMARY_MODEL.id);
 
@@ -378,7 +407,7 @@ describe("guardian display-only cards on a live session", () => {
 describe("guardian denial breaker on a live session", () => {
 	it("aborts the session through AgentSession.abort with the breaker reason", async () => {
 		const h = await harness();
-		scriptCompletions(denials(3));
+		scriptReviews(denials(3));
 		// Stubbed rather than called through: the contract this wiring owns is that
 		// the breaker reaches `AgentSession.abort` carrying its reason. Running the
 		// real teardown here would race disposal without testing anything new.
@@ -400,7 +429,7 @@ describe("guardian denial breaker on a live session", () => {
 describe("guardian denial appeals through AgentSession", () => {
 	it("re-reviews exactly one action once and never executes it", async () => {
 		const h = await harness();
-		const calls = scriptCompletions(denials(3));
+		const calls = scriptReviews(denials(3));
 
 		expect((await h.gate.review(reviewRequest())).kind).toBe("deny");
 
@@ -432,21 +461,19 @@ describe("guardian denial appeals through AgentSession", () => {
 		// and is still free to be denied a second time.
 		const second = await h.gate.review(reviewRequest());
 		expect(calls).toHaveLength(2);
-		const appealPrompt = userPromptOf(calls[1]);
-		expect(appealPrompt).toContain(">>> HUMAN APPEAL START");
-		expect(appealPrompt).toContain(reachable[0].reviewId);
+		expect(calls[1].input.appeal).toMatchObject({ reviewId: reachable[0].reviewId });
 		expect(second.kind).toBe("deny");
 		expect(auditsIn(h.sessionManager)[1].appealConsumed).toBe(true);
 
 		// Single use: the same action reviewed again carries no authorization.
 		await h.gate.review(reviewRequest());
 		expect(calls).toHaveLength(3);
-		expect(userPromptOf(calls[2])).not.toContain(">>> HUMAN APPEAL START");
+		expect(calls[2].input.appeal).toBeUndefined();
 	});
 
 	it("never lends an armed appeal to a different action", async () => {
 		const h = await harness();
-		const calls = scriptCompletions(denials(2));
+		const calls = scriptReviews(denials(2));
 
 		await h.gate.review(reviewRequest());
 		const [denial] = h.session.listRecentGuardianDenials();
@@ -455,12 +482,13 @@ describe("guardian denial appeals through AgentSession", () => {
 		await h.gate.review(reviewRequest({ toolCallId: "other", resolvedArgs: { command: "rm -rf dist" } }));
 
 		expect(calls).toHaveLength(2);
-		expect(userPromptOf(calls[1])).not.toContain(">>> HUMAN APPEAL START");
+		expect(calls[1].input.appeal).toBeUndefined();
 	});
 
 	it("drops a pending appeal when a history rewrite starts a new conversation", async () => {
 		const h = await harness();
-		const calls = scriptCompletions(denials(2));
+		const resetSpy = vi.spyOn(GuardianReviewSessionManager.prototype, "reset");
+		const calls = scriptReviews(denials(2));
 
 		await h.gate.review(reviewRequest());
 		const [denial] = h.session.listRecentGuardianDenials();
@@ -471,9 +499,10 @@ describe("guardian denial appeals through AgentSession", () => {
 		// same action on the new one.
 		await h.session.newSession();
 		expect(h.session.listRecentGuardianDenials()).toHaveLength(0);
+		expect(resetSpy).toHaveBeenCalledTimes(1);
 
 		await h.gate.review(reviewRequest());
 		expect(calls).toHaveLength(2);
-		expect(userPromptOf(calls[1])).not.toContain(">>> HUMAN APPEAL START");
+		expect(calls[1].input.appeal).toBeUndefined();
 	});
 });

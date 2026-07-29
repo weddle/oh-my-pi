@@ -314,7 +314,11 @@ describe("buildGuardianTranscript cursor", () => {
 		expect(full.cursor.rawEntryCount).toBe(2);
 		expect(full.cursor.transcriptEntryCount).toBe(2);
 
-		const grown = [...shared, toolCallEntry("call-1", "read", { path: "x" }), toolResultEntry("call-1", "read", "body")];
+		const grown = [
+			...shared,
+			toolCallEntry("call-1", "read", { path: "x" }),
+			toolResultEntry("call-1", "read", "body"),
+		];
 		const delta = buildGuardianTranscript(sessionOf(grown), { cursor: full.cursor });
 
 		expect(delta.mode).toBe("delta");

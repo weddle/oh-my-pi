@@ -4,12 +4,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentTool, AgentToolContext } from "@oh-my-pi/pi-agent-core";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import { ExtensionToolWrapper } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
 import * as themeModule from "@oh-my-pi/pi-coding-agent/modes/theme/theme";
 import { ToolChoiceQueue } from "@oh-my-pi/pi-coding-agent/session/tool-choice-queue";
 import { createTools, type ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { githubToolRenderer } from "@oh-my-pi/pi-coding-agent/tools/gh-renderer";
-import { ExtensionToolWrapper } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
-import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { ToolError } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
 import { WriteTool, writeToolRenderer } from "@oh-my-pi/pi-coding-agent/tools/write";
 import { XdevRegistry } from "@oh-my-pi/pi-coding-agent/tools/xdev";
@@ -145,7 +145,9 @@ describe("read and write route xd:// device URLs", () => {
 			runner,
 		);
 		const write = new ExtensionToolWrapper(
-			new WriteTool(xdevSession(process.cwd(), { settings, xdevRegistry: new XdevRegistry([mounted]) })),
+			new WriteTool(
+				xdevSession(process.cwd(), { settings, xdevRegistry: new XdevRegistry([mounted]) }),
+			) as unknown as AgentTool,
 			runner,
 		);
 
@@ -179,7 +181,9 @@ describe("read and write route xd:// device URLs", () => {
 			runner,
 		);
 		const write = new ExtensionToolWrapper(
-			new WriteTool(xdevSession(process.cwd(), { settings, xdevRegistry: new XdevRegistry([mounted]) })),
+			new WriteTool(
+				xdevSession(process.cwd(), { settings, xdevRegistry: new XdevRegistry([mounted]) }),
+			) as unknown as AgentTool,
 			runner,
 		);
 
@@ -213,7 +217,9 @@ describe("read and write route xd:// device URLs", () => {
 			runner,
 		);
 		const write = new ExtensionToolWrapper(
-			new WriteTool(xdevSession(process.cwd(), { settings, xdevRegistry: new XdevRegistry([mounted]) })),
+			new WriteTool(
+				xdevSession(process.cwd(), { settings, xdevRegistry: new XdevRegistry([mounted]) }),
+			) as unknown as AgentTool,
 			runner,
 		);
 

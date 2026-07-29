@@ -165,7 +165,7 @@ function createGate(options: GateOptions = {}): GateHarness {
 		sessionManager: sessionManagerStub as unknown as SessionManager,
 		getPrimaryModel: () => options.primaryModel ?? PRIMARY_MODEL,
 		obfuscator: options.obfuscator,
-		createReviewerCapabilities: async () => ({ tools: [], toolNames: [], capabilityText: "none" }),
+		createReviewerCapabilities: async () => ({ tools: [], toolNames: [], capabilityText: "none", reuseRoots: [] }),
 		getAdditionalDirectories: () => [],
 		abortSession: reason => aborts.push(reason),
 		appendDisplayOnlyMessage: (customType, content, details) => displayed.push({ customType, content, details }),

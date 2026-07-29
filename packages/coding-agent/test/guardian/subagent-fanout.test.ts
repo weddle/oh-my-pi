@@ -14,12 +14,16 @@
  * instead of falling back to yolo — is here.
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import * as ai from "@oh-my-pi/pi-ai";
-import { type AssistantMessage, Effort, type Model, type Usage } from "@oh-my-pi/pi-ai";
+import { Effort, type Model } from "@oh-my-pi/pi-ai";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import type { ModelRegistry } from "../../src/config/model-registry";
 import { Settings } from "../../src/config/settings";
 import { GuardianGate } from "../../src/guardian/gate";
+import {
+	type GuardianManagerReviewInput,
+	type GuardianManagerReviewResult,
+	GuardianReviewSessionManager,
+} from "../../src/guardian/review-session";
 import {
 	GUARDIAN_BREAKER_ENTRY_TYPE,
 	GUARDIAN_VERDICT_ENTRY_TYPE,
@@ -31,15 +35,7 @@ import type { SessionManager } from "../../src/session/session-manager";
 import { createSubagentSettings } from "../../src/task/executor";
 
 const BASE_TIME = Date.UTC(2026, 0, 1);
-
-const ZERO_USAGE: Usage = {
-	input: 0,
-	output: 0,
-	cacheRead: 0,
-	cacheWrite: 0,
-	totalTokens: 0,
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-};
+let nextHarnessSession = 0;
 
 function makeModel(provider: "openai" | "openai-codex", id: string, lowEffort: boolean): Model {
 	const base = buildModel({
@@ -64,38 +60,50 @@ const AUTO_REVIEW_MODEL = makeModel("openai-codex", "codex-auto-review", true);
 const PRIMARY_MODEL = makeModel("openai", "gpt-5.6", true);
 const EXPLICIT_MODEL = makeModel("openai", "reviewer-explicit", false);
 
-function scriptCompletions(responses: (AssistantMessage | Error)[]): void {
-	vi.spyOn(ai, "completeSimple").mockImplementation(async () => {
-		const next = responses.shift();
-		if (!next) throw new Error("guardian made an unscripted completion call");
-		if (next instanceof Error) throw next;
-		return next;
-	});
+interface ReviewCall {
+	input: GuardianManagerReviewInput;
 }
 
-function verdictMessage(outcome: "allow" | "deny", risk = "high", rationale = "narrow, reversible"): AssistantMessage {
+type ReviewResponse =
+	| GuardianManagerReviewResult
+	| ((input: GuardianManagerReviewInput) => GuardianManagerReviewResult);
+
+function reviewerResult(
+	outcome: "allow" | "deny",
+	options: { rationale?: string; risk?: "low" | "medium" | "high" | "critical" } = {},
+): GuardianManagerReviewResult {
 	return {
-		role: "assistant",
-		content: [
-			{
-				type: "toolCall",
-				id: "tc-1",
-				name: "guardian_verdict",
-				arguments: {
-					risk_level: risk,
-					user_authorization: outcome === "allow" ? "high" : "unknown",
-					outcome,
-					rationale,
-				},
-			},
-		],
-		api: "openai-responses",
-		provider: "openai",
-		model: "reviewer",
-		usage: ZERO_USAGE,
-		stopReason: "toolUse",
-		timestamp: BASE_TIME,
+		verdict: {
+			risk_level: options.risk ?? (outcome === "allow" ? "low" : "high"),
+			user_authorization: outcome === "allow" ? "high" : "unknown",
+			outcome,
+			rationale: options.rationale ?? "narrow, reversible",
+		},
+		stats: {
+			providerTurns: 1,
+			reviewAttempts: 1,
+			inspectionCalls: 0,
+			inspectionTrace: [],
+			durationMs: 1,
+		},
+		reviewSessionKind: "trunk-new",
+		transcriptMode: "full",
+		transcriptTruncated: false,
+		transcriptDegraded: false,
+		actionTruncated: false,
+		ledgerRecords: 0,
 	};
+}
+
+function scriptReviews(responses: ReviewResponse[]): ReviewCall[] {
+	const calls: ReviewCall[] = [];
+	vi.spyOn(GuardianReviewSessionManager.prototype, "review").mockImplementation(async input => {
+		calls.push({ input });
+		const next = responses.shift();
+		if (!next) throw new Error("guardian made an unscripted session-manager review");
+		return typeof next === "function" ? next(input) : next;
+	});
+	return calls;
 }
 
 function reviewRequest(overrides: Partial<GuardianReviewRequest> = {}): GuardianReviewRequest {
@@ -127,8 +135,9 @@ function buildAgentGate(settings: Settings, isSubagent: boolean, models: Model[]
 	const branch: SessionEntry[] = [];
 	const aborts: string[] = [];
 	let seq = 0;
+	const sessionId = `${isSubagent ? "sess-child" : "sess-root"}-${++nextHarnessSession}`;
 	const sessionManagerStub = {
-		getSessionId: () => (isSubagent ? "sess-child" : "sess-root"),
+		getSessionId: () => sessionId,
 		getBranch: () => branch,
 		appendCustomEntry: (customType: string, data?: unknown) => {
 			seq++;
@@ -153,6 +162,8 @@ function buildAgentGate(settings: Settings, isSubagent: boolean, models: Model[]
 		modelRegistry: modelRegistryStub as unknown as ModelRegistry,
 		sessionManager: sessionManagerStub as unknown as SessionManager,
 		getPrimaryModel: () => PRIMARY_MODEL,
+		createReviewerCapabilities: async () => ({ tools: [], toolNames: [], capabilityText: "", reuseRoots: [] }),
+		getAdditionalDirectories: () => [],
 		abortSession: reason => aborts.push(reason),
 		appendDisplayOnlyMessage: () => {},
 		isSubagent,
@@ -196,7 +207,7 @@ describe("createSubagentSettings write — real child approval mode", () => {
 		const h = buildAgentGate(child, true, [AUTO_REVIEW_MODEL, PRIMARY_MODEL]);
 		expect(h.gate.isEnabledForSurface(false)).toBe(true);
 
-		scriptCompletions([verdictMessage("deny", "high", "unauthorized destructive command")]);
+		scriptReviews([reviewerResult("deny", { rationale: "unauthorized destructive command" })]);
 		const outcome = await h.gate.review(reviewRequest());
 
 		expect(outcome.kind).toBe("deny");
@@ -208,7 +219,7 @@ describe("createSubagentSettings write — real child approval mode", () => {
 		const parent = Settings.isolated({ "guardian.subagents": "ask" });
 		const child = createSubagentSettings(parent);
 		const h = buildAgentGate(child, true, [AUTO_REVIEW_MODEL, PRIMARY_MODEL]);
-		scriptCompletions([verdictMessage("deny"), verdictMessage("deny"), verdictMessage("deny")]);
+		scriptReviews([reviewerResult("deny"), reviewerResult("deny"), reviewerResult("deny")]);
 
 		for (let index = 0; index < 3; index++) {
 			const outcome = await h.gate.review(
@@ -220,6 +231,41 @@ describe("createSubagentSettings write — real child approval mode", () => {
 		expect(h.aborts).toHaveLength(1);
 		expect(h.aborts[0]).toContain("Guardian denial breaker tripped");
 		expect(h.breakerEntries()).toHaveLength(1);
+	});
+
+	it("keeps parallel child reviews, audits, and breaker state isolated by child session", async () => {
+		const parent = Settings.isolated({ "guardian.subagents": "ask" });
+		const first = buildAgentGate(createSubagentSettings(parent), true, [AUTO_REVIEW_MODEL, PRIMARY_MODEL]);
+		const second = buildAgentGate(createSubagentSettings(parent), true, [AUTO_REVIEW_MODEL, PRIMARY_MODEL]);
+		const calls = scriptReviews(
+			Array.from(
+				{ length: 4 },
+				() => input => reviewerResult(input.request.toolCallId.startsWith("first-") ? "deny" : "allow"),
+			),
+		);
+
+		const [firstOutcome, secondOutcome] = await Promise.all([
+			first.gate.review(reviewRequest({ toolCallId: "first-1" })),
+			second.gate.review(reviewRequest({ toolCallId: "second-1" })),
+		]);
+		expect(firstOutcome.kind).toBe("deny");
+		expect(secondOutcome.kind).toBe("allow");
+
+		await first.gate.review(reviewRequest({ toolCallId: "first-2" }));
+		await first.gate.review(reviewRequest({ toolCallId: "first-3" }));
+
+		expect(calls.map(call => call.input.request.toolCallId).sort()).toEqual([
+			"first-1",
+			"first-2",
+			"first-3",
+			"second-1",
+		]);
+		expect(first.audits().map(audit => audit.toolCallId)).toEqual(["first-1", "first-2", "first-3"]);
+		expect(second.audits().map(audit => audit.toolCallId)).toEqual(["second-1"]);
+		expect(first.aborts).toHaveLength(1);
+		expect(second.aborts).toHaveLength(0);
+		expect(first.breakerEntries()).toHaveLength(1);
+		expect(second.breakerEntries()).toHaveLength(0);
 	});
 });
 
@@ -259,7 +305,7 @@ describe("createSubagentSettings with an explicit broken reviewer", () => {
 		expect(child.get("tools.approvalMode")).toBe("write");
 
 		const h = buildAgentGate(child, true, [PRIMARY_MODEL]);
-		scriptCompletions([]);
+		scriptReviews([]);
 
 		expect(h.gate.isEnabledForSurface(false)).toBe(true);
 		const outcome = await h.gate.review(reviewRequest());

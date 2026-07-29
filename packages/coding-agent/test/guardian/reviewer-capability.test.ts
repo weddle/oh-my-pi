@@ -210,6 +210,16 @@ describe("guardian reviewer boundary — containment", () => {
 
 		const contained = await grep.execute("call-grep-in", { pattern: "inner hello", path: "sub" });
 		expect(contained.isError).not.toBe(true);
+
+		const recursiveGlob = await glob.execute("call-glob-root", { path: "**/*.txt" });
+		expect(textOf(recursiveGlob)).not.toContain("outside/secret.txt");
+		expect(textOf(recursiveGlob)).not.toContain("dir-out/secret.txt");
+
+		const recursiveGrep = await grep.execute("call-grep-root", {
+			pattern: "outside secret contents",
+			path: ".",
+		});
+		expect(textOf(recursiveGrep)).not.toContain("outside secret contents");
 	});
 
 	it("rejects archive selectors whose archive file lies outside the roots", async () => {

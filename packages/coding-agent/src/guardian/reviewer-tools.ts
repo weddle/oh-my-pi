@@ -98,6 +98,8 @@ export interface GuardianReviewerToolset {
 	capabilityText: string;
 	/** Realpath-resolved containment roots (cwd, additional dirs, action targets). */
 	allowedRoots: string[];
+	/** Realpath-resolved cwd and configured roots that define warm-session reuse. */
+	reuseRoots: string[];
 	/** Inspection calls consumed so far across this toolset's lifetime. */
 	inspectionCalls: () => number;
 }
@@ -214,16 +216,10 @@ function isContainedIn(realPath: string, roots: readonly string[]): boolean {
 	return roots.some(root => realPath === root || realPath.startsWith(root + path.sep));
 }
 
-/**
- * Containment roots for one review: realpath-resolved session cwd, additional
- * workspace directories, and the explicit path-valued fields of the pending
- * action's canonical `resolvedArgs`. Remote/internal spellings never widen
- * the roots, and free-form strings are never mined for path authority.
- */
-export async function resolveGuardianReviewerRoots(
+/** Realpath-resolved session cwd and configured workspace roots. */
+async function resolveGuardianBaseRoots(
 	cwd: string,
 	additionalDirectories: readonly string[] | undefined,
-	resolvedArgs: Record<string, unknown>,
 ): Promise<string[]> {
 	const roots: string[] = [];
 	const add = async (candidate: string): Promise<void> => {
@@ -234,6 +230,10 @@ export async function resolveGuardianReviewerRoots(
 	for (const dir of additionalDirectories ?? []) {
 		await add(path.resolve(cwd, dir));
 	}
+	return roots;
+}
+
+async function appendGuardianActionRoots(roots: string[], resolvedArgs: Record<string, unknown>): Promise<void> {
 	const realCwd = roots[0];
 	for (const key of ACTION_PATH_ARG_KEYS) {
 		const value = resolvedArgs[key];
@@ -254,6 +254,21 @@ export async function resolveGuardianReviewerRoots(
 			}
 		}
 	}
+}
+
+/**
+ * Containment roots for one review: realpath-resolved session cwd, additional
+ * workspace directories, and the explicit path-valued fields of the pending
+ * action's canonical `resolvedArgs`. Remote/internal spellings never widen
+ * the roots, and free-form strings are never mined for path authority.
+ */
+export async function resolveGuardianReviewerRoots(
+	cwd: string,
+	additionalDirectories: readonly string[] | undefined,
+	resolvedArgs: Record<string, unknown>,
+): Promise<string[]> {
+	const roots = await resolveGuardianBaseRoots(cwd, additionalDirectories);
+	await appendGuardianActionRoots(roots, resolvedArgs);
 	return roots;
 }
 
@@ -412,12 +427,10 @@ export async function createGuardianReviewerToolset(
 		else requestedNames.push(name);
 	}
 
-	const allowedRoots = await resolveGuardianReviewerRoots(
-		toolSession.cwd,
-		toolSession.additionalDirectories,
-		request.resolvedArgs,
-	);
-	const realCwd = allowedRoots[0];
+	const reuseRoots = await resolveGuardianBaseRoots(toolSession.cwd, toolSession.additionalDirectories);
+	const allowedRoots = reuseRoots.slice();
+	await appendGuardianActionRoots(allowedRoots, request.resolvedArgs);
+	const realCwd = reuseRoots[0];
 
 	const reviewerSession: ToolSession = {
 		...toolSession,
@@ -457,6 +470,7 @@ export async function createGuardianReviewerToolset(
 		deniedToolNames,
 		capabilityText: renderGuardianReviewerCapabilityBlock(toolNames),
 		allowedRoots,
+		reuseRoots,
 		inspectionCalls: () => boundary.inspectionCalls,
 	};
 }

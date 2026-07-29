@@ -99,7 +99,7 @@ export interface GuardianGateDeps {
 	createReviewerCapabilities: (
 		model: Model<Api>,
 		request: GuardianReviewRequest,
-	) => Promise<{ tools: AgentTool[]; toolNames: string[]; capabilityText: string }>;
+	) => Promise<{ tools: AgentTool[]; toolNames: string[]; capabilityText: string; reuseRoots: string[] }>;
 	getAdditionalDirectories: () => readonly string[];
 	abortSession: (reason: string) => void;
 	appendDisplayOnlyMessage: (customType: string, content: string, details: Record<string, unknown>) => void;

@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from "bun:test";
 import { CmuxTab, runCmuxCode } from "@oh-my-pi/pi-coding-agent/tools/browser/cmux/cmux-tab";
 import type { CmuxSocketClient } from "@oh-my-pi/pi-coding-agent/tools/browser/cmux/socket-client";
-import {
-	dispatchToolCall,
-	type WorkerTabSession,
-} from "@oh-my-pi/pi-coding-agent/tools/browser/tab-supervisor";
+import { dispatchToolCall, type WorkerTabSession } from "@oh-my-pi/pi-coding-agent/tools/browser/tab-supervisor";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools/index";
 
 function makeSession(execute: (...args: unknown[]) => unknown): ToolSession {

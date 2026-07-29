@@ -2541,6 +2541,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 					tools: toolset.tools,
 					toolNames: toolset.toolNames,
 					capabilityText: toolset.capabilityText,
+					reuseRoots: toolset.reuseRoots,
 				};
 			},
 			getAdditionalDirectories: () => sessionManager.getAdditionalDirectories(),

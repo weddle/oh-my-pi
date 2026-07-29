@@ -1,16 +1,16 @@
 import { afterAll, describe, expect, expectTypeOf, it } from "bun:test";
 import type { AgentTool, AgentToolContext, AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
-import { ExtensionToolWrapper } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
 import type { JuliaExecutorOptions } from "@oh-my-pi/pi-coding-agent/eval/jl/executor";
-import type { RubyExecutorOptions } from "@oh-my-pi/pi-coding-agent/eval/rb/executor";
 import {
 	disposePyToolBridge,
 	ensurePyToolBridge,
 	registerPyToolBridge,
 } from "@oh-my-pi/pi-coding-agent/eval/py/tool-bridge";
-import type { ToolApprovalGrant } from "@oh-my-pi/pi-coding-agent/tools/context";
+import type { RubyExecutorOptions } from "@oh-my-pi/pi-coding-agent/eval/rb/executor";
+import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import { ExtensionToolWrapper } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import type { ToolApprovalGrant } from "@oh-my-pi/pi-coding-agent/tools/context";
 import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
 
 interface FakeCall {
@@ -201,10 +201,10 @@ describe("Python tool bridge HTTP server", () => {
 				return { content: [{ type: "text", text: "wrapped result" }] };
 			},
 		} as unknown as AgentTool;
-		const wrapped = new ExtensionToolWrapper(
-			tool,
-			{ hasUI: () => false, hasHandlers: () => false } as unknown as ExtensionRunner,
-		);
+		const wrapped = new ExtensionToolWrapper(tool, {
+			hasUI: () => false,
+			hasHandlers: () => false,
+		} as unknown as ExtensionRunner);
 		const session = makeSession(new Map([["dangerous", wrapped]]));
 		const info = await ensurePyToolBridge();
 		const unregister = registerPyToolBridge("wrapped-session", "run-wrapped", {

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, setDefaultTimeout, vi } from "bun:test";
 import * as path from "node:path";
-import type { AgentTool, AgentToolContext, AgentToolResult } from "@oh-my-pi/pi-agent-core";
+import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@oh-my-pi/pi-agent-core";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { disposeAllVmContexts } from "@oh-my-pi/pi-coding-agent/eval/js/context-manager";
 import { executeJs, type JsResult } from "@oh-my-pi/pi-coding-agent/eval/js/executor";
@@ -338,10 +338,18 @@ describe("executeJs", () => {
 	});
 
 	it("delegates URI reads through the read tool with positional slicing", async () => {
-		const execute = vi.fn(async (_toolCallId: string, args: unknown): Promise<AgentToolResult> => {
-			const record = args as { path: string };
-			return { content: [{ type: "text", text: record.path.endsWith(":1-1400") ? "wide" : "limited" }] };
-		});
+		const execute = vi.fn(
+			async (
+				_toolCallId: string,
+				args: unknown,
+				_signal?: AbortSignal,
+				_onUpdate?: AgentToolUpdateCallback,
+				_context?: AgentToolContext,
+			): Promise<AgentToolResult> => {
+				const record = args as { path: string };
+				return { content: [{ type: "text", text: record.path.endsWith(":1-1400") ? "wide" : "limited" }] };
+			},
+		);
 		const toolSession: ToolSession = {
 			...session,
 			getToolByName: name => (name === "read" ? createTool("read", execute) : undefined),

@@ -743,7 +743,8 @@ export async function dispatchToolCall(
 			ok: false,
 			error: {
 				name: "ToolError",
-				message: "Nested session tool calls from browser code are blocked: no trusted parent tool context is available.",
+				message:
+					"Nested session tool calls from browser code are blocked: no trusted parent tool context is available.",
 				isToolError: true,
 				isAbort: false,
 			},
@@ -758,19 +759,6 @@ function safeSend(tab: WorkerTabSession, msg: WorkerInbound): void {
 	} catch (err) {
 		logger.debug("tab worker send failed", { error: err instanceof Error ? err.message : String(err) });
 	}
-}
-
-function toErrorPayload(error: unknown): RunErrorPayload {
-	if (error instanceof Error) {
-		return {
-			name: error.name,
-			message: error.message,
-			stack: error.stack,
-			isAbort: error.name === "AbortError" || error.name === "ToolAbortError",
-			isToolError: error instanceof ToolError || error.name === "ToolError",
-		};
-	}
-	return { name: "Error", message: String(error), isAbort: false, isToolError: false };
 }
 
 async function recycleTimedOutWorkerTab(tab: WorkerTabSession, timeoutMs: number): Promise<void> {

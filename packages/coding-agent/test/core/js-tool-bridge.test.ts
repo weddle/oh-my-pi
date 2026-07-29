@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "bun:test";
 import type { AgentTool, AgentToolContext, AgentToolResult, ToolTier } from "@oh-my-pi/pi-agent-core";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { ExtensionToolWrapper } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
-import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { callSessionTool } from "@oh-my-pi/pi-coding-agent/eval/js/tool-bridge";
-import type { ToolApprovalGrant } from "@oh-my-pi/pi-coding-agent/tools/context";
+import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import { ExtensionToolWrapper } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import type { ToolApprovalGrant } from "@oh-my-pi/pi-coding-agent/tools/context";
 import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
 import { type } from "arktype";
 
@@ -51,7 +51,7 @@ function inheritedContext(settings = Settings.isolated({ "tools.approvalMode": "
 		approvalGrant,
 		providerSafetyApproved: true,
 		toolCall: {} as AgentToolContext["toolCall"],
-	};
+	} as unknown as AgentToolContext;
 }
 
 function wrapperRunner(): ExtensionRunner {
@@ -123,11 +123,15 @@ describe("callSessionTool", () => {
 			})),
 		]);
 		const statuses: Array<Record<string, unknown>> = [];
-		const result = await callSessionTool("mcp__demo_fail", {}, {
-			session,
-			parentContext: inheritedContext(),
-			emitStatus: event => statuses.push(event),
-		});
+		const result = await callSessionTool(
+			"mcp__demo_fail",
+			{},
+			{
+				session,
+				parentContext: inheritedContext(),
+				emitStatus: event => statuses.push(event),
+			},
+		);
 		expect(result).toEqual({
 			text: "Error: bad input",
 			details: { serverName: "demo", mcpToolName: "fail", isError: true },
@@ -156,11 +160,15 @@ describe("callSessionTool", () => {
 		]);
 		const statuses: Array<Record<string, unknown>> = [];
 
-		const result = await callSessionTool("custom", {}, {
-			session,
-			parentContext: inheritedContext(),
-			emitStatus: event => statuses.push(event),
-		});
+		const result = await callSessionTool(
+			"custom",
+			{},
+			{
+				session,
+				parentContext: inheritedContext(),
+				emitStatus: event => statuses.push(event),
+			},
+		);
 
 		expect(result).toEqual({
 			text: "preview mismatch",
@@ -192,7 +200,9 @@ describe("callSessionTool", () => {
 		const wrapped = new ExtensionToolWrapper(createTool("write", execute, "write"), wrapperRunner());
 		const session = createSession([wrapped]);
 
-		await expect(callSessionTool("write", { path: "package.json" }, { session, parentContext })).resolves.toBe("write");
+		await expect(callSessionTool("write", { path: "package.json" }, { session, parentContext })).resolves.toBe(
+			"write",
+		);
 
 		const [toolCallId, args, signal, onUpdate, childContext] = execute.mock.calls[0]!;
 		expect(toolCallId).toMatch(/^js-write-/);
@@ -217,9 +227,9 @@ describe("callSessionTool", () => {
 		const execute = vi.fn().mockResolvedValue({ content: [{ type: "text", text: "read" }] });
 		const session = createSession([new ExtensionToolWrapper(createTool("read", execute), wrapperRunner())]);
 
-		await expect(callSessionTool("read", { path: "package.json" }, { session, parentContext: undefined })).rejects.toThrow(
-			"Nested tool dispatch requires a trusted parent context",
-		);
+		await expect(
+			callSessionTool("read", { path: "package.json" }, { session, parentContext: undefined }),
+		).rejects.toThrow("Nested tool dispatch requires a trusted parent context");
 		expect(execute).not.toHaveBeenCalled();
 	});
 
