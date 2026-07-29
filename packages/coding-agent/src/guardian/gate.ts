@@ -19,7 +19,6 @@ import type { Api, AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import { completeSimple, Effort, validateToolCall } from "@oh-my-pi/pi-ai";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import { isRecord, logger, toError } from "@oh-my-pi/pi-utils";
-import { type } from "arktype";
 import { extractToolCall } from "../commit/utils";
 import { getModelMatchPreferences, resolveModelRoleValue } from "../config/model-resolver";
 import type { CustomEntry } from "../session/session-entries";
@@ -33,6 +32,9 @@ import {
 	GUARDIAN_BREAKER_REASON_PREFIX,
 	GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE,
 	GUARDIAN_VERDICT_ENTRY_TYPE,
+	GUARDIAN_VERDICT_TOOL_DESCRIPTION,
+	GUARDIAN_VERDICT_TOOL_NAME,
+	GuardianVerdictSchema,
 	type GuardianBreakerAudit,
 	type GuardianDeniedAction,
 	type GuardianGateDeps,
@@ -84,24 +86,9 @@ export const GUARDIAN_RECENT_DENIAL_LIMIT = 10;
 /** Argument JSON kept in audit, before masking. */
 const GUARDIAN_ARGS_PREVIEW_MAX_CHARS = 2_000;
 
-export const GUARDIAN_VERDICT_TOOL_NAME = "guardian_verdict";
-
-/**
- * The verdict contract. Field names and value sets match the vendored policy
- * exactly: the template emits `critical` and derives `outcome` from
- * `user_authorization`, so a narrower schema would reject valid verdicts.
- */
-const GuardianVerdictSchema = type({
-	risk_level: "'low'|'medium'|'high'|'critical'",
-	user_authorization: "'unknown'|'low'|'medium'|'high'",
-	outcome: "'allow'|'deny'",
-	rationale: "string",
-});
-
 export const GuardianVerdictTool = {
 	name: GUARDIAN_VERDICT_TOOL_NAME,
-	description:
-		"Report the guardian assessment of the planned action: its intrinsic risk, the user authorization the transcript establishes, the resulting allow/deny outcome, and one concise sentence of rationale.",
+	description: GUARDIAN_VERDICT_TOOL_DESCRIPTION,
 	parameters: GuardianVerdictSchema,
 };
 

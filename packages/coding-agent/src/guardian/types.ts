@@ -9,6 +9,7 @@
  * `guardian/mod.rs:61-68`). A three-level risk scale would not round-trip it.
  */
 import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { type } from "arktype";
 import type { ModelRegistry } from "../config/model-registry";
 import type { Settings } from "../config/settings";
 import type { SecretObfuscator } from "../secrets/obfuscator";
@@ -17,6 +18,18 @@ import type { ApprovalMode } from "../tools/approval";
 
 export type GuardianRisk = "low" | "medium" | "high" | "critical";
 export type GuardianUserAuthorization = "unknown" | "low" | "medium" | "high";
+
+/** Terminal tool contract shared by the one-shot bridge and reviewer runtime. */
+export const GUARDIAN_VERDICT_TOOL_NAME = "guardian_verdict";
+export const GUARDIAN_VERDICT_TOOL_DESCRIPTION =
+	"Report the guardian assessment of the planned action: its intrinsic risk, the user authorization the transcript establishes, the resulting allow/deny outcome, and one concise sentence of rationale.";
+export const GuardianVerdictSchema = type({
+	risk_level: "'low'|'medium'|'high'|'critical'",
+	user_authorization: "'unknown'|'low'|'medium'|'high'",
+	outcome: "'allow'|'deny'",
+	rationale: "string",
+});
+export type GuardianVerdict = (typeof GuardianVerdictSchema)["infer"];
 
 /**
  * The three external outcomes. Timeout, malformed output, a missing model or
@@ -134,8 +147,24 @@ export interface GuardianVerdictAudit {
 	transcriptDegraded: boolean;
 	/** Verdict attempts spent, 0 when no model call was made. */
 	attempts: number;
+	/** Runtime shape for the reviewer that produced this audit. */
+	reviewSessionKind?: "trunk-new" | "trunk-reused" | "ephemeral";
+	transcriptMode?: "full" | "delta" | "resync";
+	actionTruncated?: boolean;
+	inspectionCalls?: number;
+	/** Outer reviewer attempts; `attempts` remains provider turns. */
+	reviewAttempts?: number;
+	inspectionTrace?: GuardianInspectionTraceRecord[];
 	appealConsumed: boolean;
 	isSubagent: boolean;
+}
+
+/** Bounded, secret-masked evidence from one reviewer inspection tool call. */
+export interface GuardianInspectionTraceRecord {
+	toolName: string;
+	args: string;
+	result: string;
+	isError: boolean;
 }
 
 /** `data` payload of a durable `guardian-breaker` custom entry. */

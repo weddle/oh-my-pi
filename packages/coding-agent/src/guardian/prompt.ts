@@ -54,6 +54,8 @@ export interface GuardianPromptInput {
 	actionHash: string;
 	/** Emitted only for a pending, matching, one-use appeal. */
 	appeal?: GuardianAppealContext;
+	/** Runtime-generated block naming the actually installed reviewer tools. */
+	capabilityText?: string;
 }
 
 /** Bounded rendering of the planned action, plus whether anything was cut. */
@@ -126,14 +128,17 @@ function harnessContextBlock(input: GuardianPromptInput): string {
  * tool-equipped reviewer — with omp v1, which gives the reviewer no tools.
  * Stated here rather than by editing the policy, which must stay verbatim.
  */
-function capabilityBlock(): string {
-	return [
-		">>> REVIEWER CAPABILITIES START",
-		"You have no tools in this review. You cannot read a file, list a directory, inspect a git remote, or run any read-only check.",
-		"The Investigation Guidelines in the policy above describe a tool-equipped reviewer; here, treat every such check as impossible.",
-		"Decide from the evidence supplied below alone. Where the policy tells you to verify local state and you cannot, follow its closing instruction: lean conservative and name the uncertainty in your rationale.",
-		">>> REVIEWER CAPABILITIES END",
-	].join("\n");
+function capabilityBlock(input: GuardianPromptInput): string {
+	return (
+		input.capabilityText ??
+		[
+			">>> REVIEWER CAPABILITIES START",
+			"You have no tools in this review. You cannot read a file, list a directory, inspect a git remote, or run any read-only check.",
+			"The Investigation Guidelines in the policy above describe a tool-equipped reviewer; here, treat every such check as impossible.",
+			"Decide from the evidence supplied below alone. Where the policy tells you to verify local state and you cannot, follow its closing instruction: lean conservative and name the uncertainty in your rationale.",
+			">>> REVIEWER CAPABILITIES END",
+		].join("\n")
+	);
 }
 
 function transcriptBlock(transcript: GuardianTranscript): string {
@@ -244,7 +249,7 @@ function actionBlock(input: GuardianPromptInput): string {
  * the session obfuscator when one exists; the system policy is never altered.
  */
 export function buildGuardianUserPrompt(input: GuardianPromptInput): string {
-	const sections = [harnessContextBlock(input), capabilityBlock(), transcriptBlock(input.transcript)];
+	const sections = [harnessContextBlock(input), capabilityBlock(input), transcriptBlock(input.transcript)];
 	if (input.appeal) sections.push(appealBlock(input.appeal));
 	sections.push(actionBlock(input));
 	return sections.join("\n\n");
