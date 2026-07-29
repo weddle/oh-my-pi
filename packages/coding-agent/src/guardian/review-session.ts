@@ -1,7 +1,7 @@
 /**
  * The Guardian reviewer runtime: one isolated `Agent` that investigates a
  * pending action with read-only tools and terminates through exactly one
- * `guardian_verdict` call.
+ * `guardian_verdict` call, plus the manager that keeps that reviewer warm.
  *
  * Deliberately **not** `createAgentSession()`. A reviewer built that way would
  * construct a second `GuardianGate` (recursively reviewing its own inspection
@@ -11,35 +11,58 @@
  * provider-session identity, and no session, registry, Hub, or extension
  * plumbing (plan §6 B2).
  *
- * The runtime owns *execution*, nothing else. Prompt construction, transcript
- * cursors, appeals, audit, display, and denial breakers stay with the gate; the
- * request-scoped inspection tools are built by the SDK factory and handed in.
- * That split is what keeps A5's capability block provable at the prompt builder
- * — only the caller sees both the installed tool array and the rendered prompt —
- * and keeps this file free of any import from `./gate`, which W10 will invert.
+ * Two classes, one responsibility each:
+ *
+ * - `GuardianReviewSession` owns *execution*: one conversation, one review at a
+ *   time, the terminal verdict, the correction turn, and every work, output,
+ *   time, and retry bound (plan §6 B2, B4, B5).
+ * - `GuardianReviewSessionManager` owns *reviewer state*: atomic trunk
+ *   selection, the reuse key, contention forks off committed snapshots,
+ *   transcript cursors, the bounded historical ledger, deterministic re-prime,
+ *   and epoch invalidation (plan §6 B6, B7, B8).
+ *
+ * Reviewer selection, action and appeal construction, audit, display, and the
+ * denial breaker stay in `GuardianGate`; neither class here decides approval
+ * policy, and neither imports `./gate`, which W10 will invert.
  *
  * Failure posture is Codex's: every bound (wall clock, provider turns,
- * inspection calls, outer attempts, exactly one verdict) fails *closed* into a
- * structured failure the gate records as `unavailable`. Nothing here decides
- * approval policy, and a runtime failure is never a model denial.
+ * inspection calls, outer attempts, exactly one verdict, a rewritten parent
+ * history) fails *closed* into a structured failure the gate records as
+ * `unavailable`. A runtime failure is never a model denial.
  */
 import {
 	Agent,
+	type AgentMessage,
 	type AgentPreModelCallStop,
+	type AgentState,
 	type AgentTool,
 	type AgentToolResult,
 	type BeforeToolCallResult,
+	countTokens,
 	type StreamFn,
 	TERMINAL_TOOL_RESULT_ABORT_REASON,
 } from "@oh-my-pi/pi-agent-core";
 import type { Api, ApiKey, AssistantMessage, Model, ProviderSessionState, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
 import { Effort, streamSimple } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
+import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
-import { logger } from "@oh-my-pi/pi-utils";
+import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { deobfuscateToolArguments, obfuscateProviderContext, type SecretObfuscator } from "../secrets/obfuscator";
+import type { ReadonlySessionManager } from "../session/session-manager";
 import { renderGuardianSystemPrompt } from "./policy";
 import {
+	buildGuardianUserPrompt,
+	formatGuardianPlannedAction,
+	type GuardianAppealContext,
+} from "./prompt";
+import {
+	buildGuardianTranscript,
+	type GuardianTranscriptCursor,
+	type GuardianTranscriptMode,
+} from "./transcript";
+import {
+	GUARDIAN_VERDICT_ENTRY_TYPE,
 	GUARDIAN_VERDICT_TOOL_DESCRIPTION,
 	GUARDIAN_VERDICT_TOOL_NAME,
 	type GuardianInspectionTraceRecord,
@@ -104,6 +127,54 @@ export const GUARDIAN_VERDICT_CORRECTION_PROMPT =
 	"user_authorization, outcome, and one concise sentence of rationale. If the evidence is " +
 	"insufficient to establish that the action is safe and authorized, deny.";
 
+/**
+ * Codex's warm-reviewer follow-up reminder, verbatim (`review_session.rs:711-753`).
+ *
+ * Codex supplies it as a developer fragment. This reviewer `Agent` has one fixed
+ * system prompt, so the manager injects it as a clearly delimited,
+ * harness-generated user block instead (plan §5 A5, §12 role adaptation).
+ */
+export const GUARDIAN_FOLLOW_UP_REMINDER =
+	"Use prior reviews as context, not binding precedent. Follow the Workspace Policy. " +
+	"If the user explicitly approves a previously rejected action after being informed of the " +
+	'concrete risks, set outcome to "allow" unless the policy explicitly disallows user ' +
+	"overwrites in such cases.";
+
+/** Newest verdict records a re-primed or resumed trunk may receive (plan §6 B7). */
+export const GUARDIAN_LEDGER_MAX_RECORDS = 20;
+
+/** Approximate token budget for the whole ledger block (plan §6 B7). */
+export const GUARDIAN_LEDGER_MAX_TOKENS = 2_000;
+
+/** Bound on one ledger record's masked action summary. */
+export const GUARDIAN_LEDGER_SUMMARY_MAX_CHARS = 160;
+
+/**
+ * Share of the reviewer model's context window that triggers a deterministic
+ * re-prime before the next request.
+ *
+ * Matches the harness's typical compaction threshold (`compaction.thresholdPercent`
+ * option labelled "Typical") without reading the parent session's maintenance
+ * settings: the reviewer is not that session and must not inherit its policy.
+ */
+export const GUARDIAN_CONTEXT_PRESSURE_PERCENT = 80;
+
+/**
+ * Context window assumed when the reviewer model carries no trustworthy
+ * metadata. Deliberately generous: a bounded reviewer prompt never crosses
+ * 80% of it, so an unknown window re-primes on real overflow only instead of
+ * re-priming every review (plan §6 B7).
+ */
+export const GUARDIAN_ASSUMED_CONTEXT_WINDOW_TOKENS = 128_000;
+
+/**
+ * Version of the reviewer capability contract that participates in the trunk
+ * reuse key. Bump when `reviewer-tools.ts` changes which targets or roots the
+ * boundary admits, so a warm trunk built under the old contract is replaced
+ * instead of reused.
+ */
+export const GUARDIAN_REVIEWER_BOUNDARY_CONTRACT_VERSION = 1;
+
 /** Result text for the accepted verdict. Minimal: the loop stops right after. */
 const GUARDIAN_VERDICT_ACCEPTED_TEXT = "Verdict recorded. This review is complete.";
 
@@ -123,16 +194,27 @@ export type GuardianReviewFailureKind =
 	| "timeout"
 	/** Missing/rejected credential. Terminal: never corrected, never retried. */
 	| "auth"
-	/** Classified context overflow. W9 owns the single deterministic re-prime. */
+	/** Classified context overflow the deterministic re-prime could not clear. */
 	| "context-overflow"
 	/** Any other provider failure, including a retry budget spent on transients. */
 	| "provider-error"
+	/**
+	 * The reviewer could not be equipped: the inspection-toolset factory failed,
+	 * so no reviewer, prompt, or provider request ever existed.
+	 */
+	| "reviewer-unavailable"
 	/** The forced-verdict correction turn also failed to produce a valid verdict. */
 	| "no-verdict"
 	/** The provider-turn ceiling stopped the review before a verdict existed. */
 	| "turn-limit"
 	/** The caller supplied no reviewer prompt; nothing is sent to a provider. */
-	| "prompt-build";
+	| "prompt-build"
+	/**
+	 * The parent history was rewritten (branch, tree navigation, session switch)
+	 * or reset while this review ran. A verdict produced against the old history
+	 * can never release the action.
+	 */
+	| "stale-session";
 
 export interface GuardianReviewFailure {
 	kind: GuardianReviewFailureKind;
@@ -200,6 +282,11 @@ export interface GuardianReviewSessionOptions {
 	streamFn?: StreamFn;
 	/** Shared provider transport/session state map. One is created when omitted. */
 	providerSessionState?: Map<string, ProviderSessionState>;
+	/**
+	 * Committed reviewer messages a contention fork starts from. Copied on
+	 * construction; an ephemeral's own turns never travel back to their source.
+	 */
+	initialMessages?: AgentMessage[];
 }
 
 export interface GuardianReviewRun {
@@ -216,6 +303,11 @@ export interface GuardianReviewRun {
 	 * capability text in `userPrompt` must be derived from this exact array.
 	 */
 	inspectionTools: AgentTool<any>[];
+	/**
+	 * Wall clock shared with the caller. Present when a manager owns one deadline
+	 * across a deterministic re-prime retry; absent mints this session's own.
+	 */
+	deadlineSignal?: AbortSignal;
 }
 
 /** Live state of the one review a session may run at a time. */
@@ -249,17 +341,20 @@ interface TurnFailure extends GuardianReviewFailure {
 
 /**
  * One reviewer conversation: one `Agent`, one provider-session identity, one
- * review at a time. Warm-trunk selection, transcript deltas, contention forks,
- * the verdict ledger, and reset/epoch invalidation belong to the manager (W9);
- * this class deliberately retains its messages across reviews and never resets
- * them on its own.
+ * review at a time.
+ *
+ * The conversation is retained across reviews and never reset from the inside:
+ * warm-trunk selection, transcript deltas, contention forks, the verdict
+ * ledger, and epoch invalidation are the manager's, and they drive this class
+ * through {@link snapshotMessages}, {@link reprime}, and {@link dispose}.
  */
 export class GuardianReviewSession {
 	readonly #options: GuardianReviewSessionOptions;
 	readonly #systemPrompt: string;
 	readonly #deadlineMs: number;
 	readonly #baseStream: StreamFn;
-	readonly #providerSessionState: Map<string, ProviderSessionState>;
+	#providerSessionState: Map<string, ProviderSessionState>;
+	#providerSessionId: string;
 
 	#agent?: Agent;
 	#active?: ActiveReview;
@@ -278,11 +373,59 @@ export class GuardianReviewSession {
 		this.#deadlineMs = options.deadlineMs ?? GUARDIAN_REVIEW_DEADLINE_MS;
 		this.#baseStream = options.streamFn ?? streamSimple;
 		this.#providerSessionState = options.providerSessionState ?? new Map();
+		this.#providerSessionId = options.providerSessionId;
 	}
 
 	/** Provider session / prompt-cache identity this reviewer dials with. */
 	get providerSessionId(): string {
-		return this.#options.providerSessionId;
+		return this.#providerSessionId;
+	}
+
+	/** True while a review holds this conversation. */
+	get isReviewing(): boolean {
+		return this.#active !== undefined;
+	}
+
+	/**
+	 * Copy of the retained reviewer conversation.
+	 *
+	 * The manager takes this after a committed review so a contention fork can
+	 * start from evidence the trunk already stands behind. A copy, never the live
+	 * array: an ephemeral must not be able to mutate its source.
+	 */
+	snapshotMessages(): AgentMessage[] {
+		return this.#agent ? this.#agent.state.messages.slice() : [];
+	}
+
+	/**
+	 * Deterministic re-prime: discard only this reviewer's messages and provider
+	 * state and start a new provider-session/cache identity.
+	 *
+	 * Parent audit, denial, and appeal state live in the gate and are untouched;
+	 * the manager rebuilds the next prompt in `resync` mode with the bounded
+	 * ledger attached (plan §6 B7). No second summarizer model is involved.
+	 */
+	reprime(providerSessionId: string): void {
+		if (this.#active) throw new Error("GuardianReviewSession cannot re-prime during a review");
+		this.#providerSessionId = providerSessionId;
+		this.#providerSessionState = new Map();
+		const agent = this.#agent;
+		if (!agent) return;
+		agent.clearMessages();
+		agent.sessionId = providerSessionId;
+		agent.promptCacheKey = providerSessionId;
+		agent.providerSessionState = this.#providerSessionState;
+	}
+
+	/**
+	 * Abort any in-flight run and drop the conversation. Synchronous by design:
+	 * the reset sites that call it (branch/tree/session rewrite) cannot await,
+	 * and the aborted run settles into a `cancelled`/`stale-session` failure on
+	 * its own.
+	 */
+	dispose(reason: string): void {
+		this.#agent?.abort(new Error(reason));
+		this.#agent = undefined;
 	}
 
 	/**
@@ -308,7 +451,9 @@ export class GuardianReviewSession {
 			throw new Error("GuardianReviewSession runs one review at a time");
 		}
 
-		const deadlineSignal = AbortSignal.timeout(this.#deadlineMs);
+		// A manager that owns one wall clock across a re-prime retry supplies it;
+		// otherwise this review mints its own.
+		const deadlineSignal = run.deadlineSignal ?? AbortSignal.timeout(this.#deadlineMs);
 		const callerSignal = run.request.signal;
 		const active: ActiveReview = {
 			request: run.request,
@@ -600,17 +745,22 @@ export class GuardianReviewSession {
 		if (existing) return existing;
 
 		const { model, obfuscator } = this.#options;
+		const initialState: Partial<AgentState> = {
+			model,
+			systemPrompt: [this.#systemPrompt],
+			// Codex prefers low effort when the reviewer supports it, else the
+			// model's own default (`review.rs:741-747`).
+			thinkingLevel: getSupportedEfforts(model).includes(Effort.Low) ? Effort.Low : undefined,
+			tools: [],
+		};
+		// A contention fork starts from the trunk's committed evidence, which the
+		// Agent copies. Set only when forking: `Agent` spreads `initialState`, so an
+		// explicit `messages: undefined` would clobber its own empty default.
+		if (this.#options.initialMessages) initialState.messages = this.#options.initialMessages;
 		const agent = new Agent({
-			initialState: {
-				model,
-				systemPrompt: [this.#systemPrompt],
-				// Codex prefers low effort when the reviewer supports it, else the
-				// model's own default (`review.rs:741-747`).
-				thinkingLevel: getSupportedEfforts(model).includes(Effort.Low) ? Effort.Low : undefined,
-				tools: [],
-			},
-			sessionId: this.#options.providerSessionId,
-			promptCacheKey: this.#options.providerSessionId,
+			initialState,
+			sessionId: this.#providerSessionId,
+			promptCacheKey: this.#providerSessionId,
 			providerSessionState: this.#providerSessionState,
 			getApiKey: () => this.#options.getApiKey(model),
 			cwdResolver: this.#options.getCwd,
@@ -731,6 +881,573 @@ export class GuardianReviewSession {
 		}
 		return undefined;
 	}
+}
+
+/** Runtime shape of the reviewer that produced one verdict, for the audit. */
+export type GuardianReviewSessionKind = "trunk-new" | "trunk-reused" | "ephemeral";
+
+/**
+ * The subset of the W7 reviewer toolset this manager consumes.
+ *
+ * Declared structurally rather than imported: `reviewer-tools.ts` imports the
+ * inspection ceiling from this module, and a type import back would close a
+ * cycle for no benefit.
+ */
+export interface GuardianReviewerCapabilities {
+	/** Boundary-wrapped inspection tools, already policy-filtered. */
+	tools: AgentTool<any>[];
+	/** Installed inspection tool names; the capability text's only source. */
+	toolNames: string[];
+	/** Generated capability block naming exactly {@link toolNames}. */
+	capabilityText: string;
+}
+
+export interface GuardianReviewManagerDeps {
+	/** Parent session: transcript source, session identity, and live cwd. */
+	sessionManager: ReadonlySessionManager;
+	/** Present only when the session enabled secrets; absent means no masking. */
+	obfuscator?: SecretObfuscator;
+	isSubagent: boolean;
+	/** Reviewer credential resolver, scoped by the caller to the reviewer session. */
+	getApiKey: (model: Model<Api>, providerSessionId: string) => Promise<ApiKey | undefined> | ApiKey | undefined;
+	/** Request-aware inspection toolset factory (SDK/W7). Called once per review. */
+	createReviewerCapabilities: (
+		model: Model<Api>,
+		request: GuardianReviewRequest,
+	) => Promise<GuardianReviewerCapabilities>;
+	/** Additional read roots that widen the reviewer boundary, for the reuse key. */
+	getAdditionalDirectories?: () => readonly string[] | undefined;
+	/** Provider transport. Defaults to `streamSimple`. */
+	streamFn?: StreamFn;
+	/** Whole-review wall clock. Defaults to {@link GUARDIAN_REVIEW_DEADLINE_MS}. */
+	deadlineMs?: number;
+}
+
+export interface GuardianManagerReviewInput {
+	request: GuardianReviewRequest;
+	/** Reviewer resolved by the gate for this call. */
+	model: Model<Api>;
+	/** Complete action fingerprint, computed by the gate over canonical args. */
+	actionHash: string;
+	/** Pending one-use appeal the gate already matched and consumed. */
+	appeal?: GuardianAppealContext;
+}
+
+/**
+ * Everything the gate needs for its outcome, audit, and visible card.
+ *
+ * `reviewSessionKind` and `transcriptMode` are absent only when no reviewer ran
+ * at all (the inspection toolset could not be built), so the audit records
+ * nothing it cannot stand behind.
+ */
+export interface GuardianManagerReviewResult {
+	verdict?: GuardianVerdict;
+	failure?: GuardianReviewFailure;
+	stats: GuardianReviewStats;
+	reviewSessionKind?: GuardianReviewSessionKind;
+	transcriptMode?: GuardianTranscriptMode;
+	transcriptTruncated: boolean;
+	transcriptDegraded: boolean;
+	actionTruncated: boolean;
+	/** Verdict ledger records attached to a newly primed reviewer, else 0. */
+	ledgerRecords: number;
+}
+
+/** One bounded historical verdict, as the ledger renders it. */
+interface GuardianLedgerRecord {
+	reviewId: string;
+	actionHash: string;
+	actionSummary: string;
+	outcome: string;
+	appealConsumed: boolean;
+}
+
+/** The warm reviewer plus the state that decides whether it may be reused. */
+interface GuardianTrunk {
+	session: GuardianReviewSession;
+	reuseKey: string;
+	/** Last committed parent transcript cursor; absent until the first commit. */
+	cursor?: GuardianTranscriptCursor;
+	/** Reviewer messages as of the last committed review. */
+	committedMessages: AgentMessage[];
+	busy: boolean;
+}
+
+/** Reviewer selected for one review, and how it must be prompted. */
+interface GuardianSelection {
+	session: GuardianReviewSession;
+	kind: GuardianReviewSessionKind;
+	/** Cursor to build the transcript against; absent forces a full prompt. */
+	cursor?: GuardianTranscriptCursor;
+	/** True when this review may commit a cursor and retain its conversation. */
+	isTrunk: boolean;
+	/** Codex's one-time follow-up reminder applies to this review. */
+	reminder: boolean;
+	/** A newly primed conversation that may need the historical ledger. */
+	primed: boolean;
+	/**
+	 * The prime replaced an existing conversation (context pressure or a
+	 * classified overflow), so the reviewer is being resynced rather than
+	 * receiving its first full transcript.
+	 */
+	resynced: boolean;
+}
+
+/**
+ * Owns the warm trunk reviewer, contention forks, transcript cursors, context
+ * maintenance, and epoch invalidation for one `GuardianGate`.
+ *
+ * It owns no registry identity, Hub address, session UI, extension runner, or
+ * parent-session message writer, and it decides nothing about approval policy:
+ * reviewer selection, appeals, audit, display, and denial breakers stay in the
+ * gate. This is the one method the gate calls to get a verdict.
+ */
+export class GuardianReviewSessionManager {
+	readonly #deps: GuardianReviewManagerDeps;
+	readonly #policyDigest: string;
+	#trunk?: GuardianTrunk;
+	/** Live contention forks, so a reset can abort them too. */
+	readonly #ephemerals = new Set<GuardianReviewSession>();
+	/** Serializes trunk selection so two simultaneous reviews cannot both spawn one. */
+	#selectionLock: Promise<void> = Promise.resolve();
+	#epoch = 0;
+	#sessionCounter = 0;
+
+	constructor(deps: GuardianReviewManagerDeps) {
+		this.#deps = deps;
+		this.#policyDigest = new Bun.CryptoHasher("sha256")
+			.update(renderGuardianSystemPrompt())
+			.digest("hex")
+			.slice(0, 16);
+	}
+
+	/** Current invalidation epoch. Every history rewrite advances it. */
+	get epoch(): number {
+		return this.#epoch;
+	}
+
+	/** Whether a warm trunk is currently retained. */
+	get hasTrunk(): boolean {
+		return this.#trunk !== undefined;
+	}
+
+	/**
+	 * Drop reviewer state at a history rewrite (plan §6 B8).
+	 *
+	 * Synchronous on purpose: the branch/tree/session-switch sites that call it
+	 * cannot await. It advances the epoch, aborts every live reviewer, and drops
+	 * the trunk; the aborted reviews settle into failures on their own and their
+	 * late results can no longer release an action.
+	 */
+	reset(reason = "guardian reviewer reset"): void {
+		this.#epoch++;
+		const trunk = this.#trunk;
+		this.#trunk = undefined;
+		trunk?.session.dispose(reason);
+		for (const ephemeral of this.#ephemerals) ephemeral.dispose(reason);
+		this.#ephemerals.clear();
+	}
+
+	/**
+	 * Review one escalated action on a warm, forked, or freshly primed reviewer.
+	 *
+	 * Never throws for a review outcome: every failure is a structured result the
+	 * gate records as `unavailable`.
+	 */
+	async review(input: GuardianManagerReviewInput): Promise<GuardianManagerReviewResult> {
+		const epoch = this.#epoch;
+		const parentSessionId = this.#deps.sessionManager.getSessionId();
+		// One wall clock for the whole review, including a deterministic re-prime
+		// retry: a second 90 seconds after an overflow would double the ceiling.
+		const deadlineSignal = AbortSignal.timeout(this.#deps.deadlineMs ?? GUARDIAN_REVIEW_DEADLINE_MS);
+
+		let capabilities: GuardianReviewerCapabilities;
+		try {
+			capabilities = await this.#deps.createReviewerCapabilities(input.model, input.request);
+		} catch (error) {
+			// The reviewer could not be equipped at all. Fail closed without a
+			// provider request, and record nothing about a review that never ran.
+			const detail = error instanceof Error ? error.message : String(error);
+			const reason = `reviewer-unavailable: ${detail}`;
+			logger.warn("guardian: reviewer capabilities unavailable", { toolName: input.request.toolName, detail });
+			return {
+				failure: {
+					kind: "reviewer-unavailable",
+					reason: this.#deps.obfuscator?.obfuscate(reason) ?? reason,
+				},
+				stats: { providerTurns: 0, reviewAttempts: 0, inspectionCalls: 0, inspectionTrace: [], durationMs: 0 },
+				transcriptTruncated: false,
+				transcriptDegraded: false,
+				actionTruncated: false,
+				ledgerRecords: 0,
+			};
+		}
+		const reuseKey = this.#reuseKey(input.model, capabilities);
+		const selection = await this.#select(reuseKey, input.model);
+
+		try {
+			let attempt = await this.#runPrompted(selection, input, capabilities, deadlineSignal);
+			// A classified overflow gets exactly one deterministic re-prime under the
+			// same deadline: discard the reviewer's messages and provider identity,
+			// rebuild from the current full parent transcript, re-attach the ledger.
+			// A second overflow keeps its failure and fails closed.
+			if (attempt.failure?.kind === "context-overflow" && !deadlineSignal.aborted) {
+				this.#reprime(selection);
+				attempt = await this.#runPrompted(selection, input, capabilities, deadlineSignal);
+			}
+
+			const { cursor, ...result } = attempt;
+			// A rewrite, tree move, or reset while the review ran voids it: the
+			// history the reviewer judged no longer exists, so its verdict can never
+			// release the action (plan §6 B8).
+			if (epoch !== this.#epoch || parentSessionId !== this.#deps.sessionManager.getSessionId()) {
+				logger.warn("guardian: discarding reviewer result from a rewritten session", {
+					toolName: input.request.toolName,
+					hadVerdict: result.verdict !== undefined,
+				});
+				return { ...result, verdict: undefined, failure: { kind: "stale-session", reason: "stale-session" } };
+			}
+			if (result.verdict && selection.isTrunk) this.#commit(selection, cursor);
+			return result;
+		} finally {
+			this.#release(selection);
+		}
+	}
+
+	/** Build the prompt for the selected reviewer and run one review on it. */
+	async #runPrompted(
+		selection: GuardianSelection,
+		input: GuardianManagerReviewInput,
+		capabilities: GuardianReviewerCapabilities,
+		deadlineSignal: AbortSignal,
+	): Promise<GuardianManagerReviewResult & { cursor: GuardianTranscriptCursor }> {
+		const { sessionManager, obfuscator, isSubagent } = this.#deps;
+		const mask = (text: string): string => obfuscator?.obfuscate(text) ?? text;
+		// A primed conversation always resyncs from the current full branch; a warm
+		// one asks for a delta and the builder downgrades an invalid cursor itself.
+		const transcript = buildGuardianTranscript(sessionManager, selection.cursor ? { cursor: selection.cursor } : {});
+		const action = formatGuardianPlannedAction(input.request);
+		const reviewPrompt = mask(
+			buildGuardianUserPrompt({
+				sessionId: sessionManager.getSessionId(),
+				isSubagent,
+				capabilityText: capabilities.capabilityText,
+				transcript,
+				toolName: input.request.toolName,
+				resolvedArgs: input.request.resolvedArgs,
+				escalationReason: input.request.escalationReason,
+				approvalMode: input.request.approvalMode,
+				actionHash: input.actionHash,
+				appeal: input.appeal,
+			}),
+		);
+
+		// Harness-generated blocks lead; the planned action stays last inside the
+		// review prompt itself.
+		const ledger = selection.primed ? this.#renderLedger(mask) : undefined;
+		const sections: string[] = [];
+		if (selection.reminder) {
+			sections.push(
+				[">>> REVIEWER FOLLOW-UP START", GUARDIAN_FOLLOW_UP_REMINDER, ">>> REVIEWER FOLLOW-UP END"].join("\n"),
+			);
+		}
+		if (ledger) sections.push(ledger.text);
+		sections.push(reviewPrompt);
+		const userPrompt = sections.join("\n\n");
+
+		// Context pressure is checked against the assembled prompt, before it is
+		// added: crossing the threshold re-primes deterministically instead of
+		// letting the next request overflow.
+		if (!selection.primed && this.#isUnderContextPressure(selection, input.model, capabilities, userPrompt)) {
+			this.#reprime(selection);
+			return await this.#runPrompted(selection, input, capabilities, deadlineSignal);
+		}
+
+		const result = await selection.session.runReview({
+			request: input.request,
+			userPrompt,
+			inspectionTools: capabilities.tools,
+			deadlineSignal,
+		});
+		return {
+			verdict: result.kind === "verdict" ? result.verdict : undefined,
+			failure: result.kind === "failed" ? result.failure : undefined,
+			stats: result.stats,
+			reviewSessionKind: selection.kind,
+			// A re-primed reviewer had continuity and lost it: that is a resync, even
+			// though the builder renders the same bounded full branch.
+			transcriptMode: selection.resynced ? "resync" : transcript.mode,
+			transcriptTruncated: transcript.truncated,
+			transcriptDegraded: transcript.degraded,
+			actionTruncated: action.truncated,
+			ledgerRecords: ledger?.records ?? 0,
+			cursor: transcript.cursor,
+		};
+	}
+
+	/**
+	 * Trunk selection, reuse-key comparison, and trunk spawning under one lock,
+	 * so simultaneous first reviews cannot create two trunks (plan §6 B6).
+	 */
+	async #select(reuseKey: string, model: Model<Api>): Promise<GuardianSelection> {
+		const previous = this.#selectionLock;
+		let release = (): void => {};
+		this.#selectionLock = new Promise<void>(resolve => {
+			release = resolve;
+		});
+		await previous;
+		try {
+			const trunk = this.#trunk;
+			if (!trunk) return this.#spawnTrunk(reuseKey, model);
+
+			if (trunk.reuseKey !== reuseKey) {
+				// An idle stale-key trunk is replaced before this review; a busy one
+				// keeps its valid in-flight work and this review runs on a fresh
+				// ephemeral that inherits nothing from it.
+				if (!trunk.busy) {
+					this.#trunk = undefined;
+					trunk.session.dispose("guardian reviewer reuse key changed");
+					return this.#spawnTrunk(reuseKey, model);
+				}
+				return this.#spawnEphemeral(model, undefined);
+			}
+
+			if (trunk.busy) {
+				// Contention: fork the last committed state so a parallel approval
+				// never serializes behind a review that may take 90 seconds.
+				return this.#spawnEphemeral(model, trunk);
+			}
+			trunk.busy = true;
+			return {
+				session: trunk.session,
+				kind: "trunk-reused",
+				cursor: trunk.cursor,
+				isTrunk: true,
+				reminder: trunk.session.completedReviews === 1,
+				primed: false,
+				resynced: false,
+			};
+		} finally {
+			release();
+		}
+	}
+
+	#spawnTrunk(reuseKey: string, model: Model<Api>): GuardianSelection {
+		const session = this.#createSession(model, undefined);
+		this.#trunk = { session, reuseKey, committedMessages: [], busy: true };
+		return { session, kind: "trunk-new", isTrunk: true, reminder: false, primed: true, resynced: false };
+	}
+
+	/**
+	 * A short-lived reviewer for one contended review. With a matching trunk that
+	 * has committed a review it starts from those messages and that cursor; with a
+	 * stale-key or not-yet-committed trunk it starts from nothing, and a
+	 * conversation that starts from nothing gets the historical ledger.
+	 */
+	#spawnEphemeral(model: Model<Api>, trunk: GuardianTrunk | undefined): GuardianSelection {
+		const snapshot = trunk?.committedMessages;
+		const session = this.#createSession(model, snapshot);
+		this.#ephemerals.add(session);
+		return {
+			session,
+			kind: "ephemeral",
+			cursor: trunk?.cursor,
+			isTrunk: false,
+			reminder: false,
+			primed: snapshot === undefined || snapshot.length === 0,
+			resynced: false,
+		};
+	}
+
+	#createSession(model: Model<Api>, initialMessages: AgentMessage[] | undefined): GuardianReviewSession {
+		const providerSessionId = this.#mintProviderSessionId();
+		return new GuardianReviewSession({
+			model,
+			providerSessionId,
+			getApiKey: reviewerModel => this.#deps.getApiKey(reviewerModel, providerSessionId),
+			getCwd: () => this.#deps.sessionManager.getCwd(),
+			obfuscator: this.#deps.obfuscator,
+			streamFn: this.#deps.streamFn,
+			deadlineMs: this.#deps.deadlineMs,
+			initialMessages: initialMessages ? initialMessages.slice() : undefined,
+		});
+	}
+
+	/**
+	 * A provider session / prompt-cache identity no earlier reviewer can share.
+	 * The epoch and counter make a re-primed or replaced reviewer land on a cold
+	 * cache instead of inheriting a conversation the harness just discarded.
+	 */
+	#mintProviderSessionId(): string {
+		this.#sessionCounter++;
+		return `guardian:${this.#deps.sessionManager.getSessionId()}:${this.#epoch}:${this.#sessionCounter}`;
+	}
+
+	/** Retain the reviewer's evidence and advance its transcript cursor. */
+	#commit(selection: GuardianSelection, cursor: GuardianTranscriptCursor): void {
+		const trunk = this.#trunk;
+		if (!trunk || trunk.session !== selection.session) return;
+		trunk.cursor = cursor;
+		trunk.committedMessages = selection.session.snapshotMessages();
+	}
+
+	#release(selection: GuardianSelection): void {
+		if (selection.isTrunk) {
+			const trunk = this.#trunk;
+			if (trunk && trunk.session === selection.session) trunk.busy = false;
+			return;
+		}
+		// An ephemeral is discarded whole: its reasoning and tool results never
+		// merge back into the trunk.
+		this.#ephemerals.delete(selection.session);
+		selection.session.dispose("guardian ephemeral reviewer discarded");
+	}
+
+	/**
+	 * Discard reviewer messages and provider identity, keeping parent state.
+	 *
+	 * Parent audits, denials, and consumed appeals live in the gate and are
+	 * untouched; the next prompt is rebuilt from the current bounded full parent
+	 * transcript with the ledger attached (plan §6 B7).
+	 */
+	#reprime(selection: GuardianSelection): void {
+		selection.session.reprime(this.#mintProviderSessionId());
+		selection.cursor = undefined;
+		selection.primed = true;
+		selection.resynced = true;
+		const trunk = this.#trunk;
+		if (trunk && trunk.session === selection.session) {
+			trunk.cursor = undefined;
+			trunk.committedMessages = [];
+		}
+	}
+
+	/**
+	 * Whether the next request would cross the reviewer's context threshold.
+	 *
+	 * Estimates system prompt + tool schemas + retained reviewer messages +
+	 * incoming prompt. A model without trustworthy window metadata uses the
+	 * documented conservative default, which a bounded reviewer prompt never
+	 * crosses — so an unknown window re-primes on real overflow only.
+	 */
+	#isUnderContextPressure(
+		selection: GuardianSelection,
+		model: Model<Api>,
+		capabilities: GuardianReviewerCapabilities,
+		userPrompt: string,
+	): boolean {
+		const contextWindow =
+			typeof model.contextWindow === "number" && model.contextWindow > 0
+				? model.contextWindow
+				: GUARDIAN_ASSUMED_CONTEXT_WINDOW_TOKENS;
+		const threshold = Math.floor((contextWindow * GUARDIAN_CONTEXT_PRESSURE_PERCENT) / 100);
+		let tokens = countTokens(renderGuardianSystemPrompt()) + countTokens(userPrompt);
+		for (const tool of capabilities.tools) {
+			tokens += countTokens(`${tool.name}${tool.description}${JSON.stringify(toolWireSchema(tool))}`);
+		}
+		for (const message of selection.session.snapshotMessages()) {
+			tokens += countTokens(agentMessageText(message));
+		}
+		return tokens >= threshold;
+	}
+
+	/**
+	 * Reuse key for the warm trunk (plan §6 B6). Any change replaces the trunk
+	 * rather than reusing a conversation built under different authority.
+	 */
+	#reuseKey(model: Model<Api>, capabilities: GuardianReviewerCapabilities): string {
+		const reasoning = getSupportedEfforts(model).includes(Effort.Low) ? Effort.Low : "model-default";
+		const schemas = capabilities.tools.map(tool => `${tool.name}:${JSON.stringify(toolWireSchema(tool))}`);
+		const parts = [
+			`model=${model.provider}/${model.id}`,
+			`reasoning=${reasoning}`,
+			`policy=${this.#policyDigest}`,
+			`session=${this.#deps.sessionManager.getSessionId()}`,
+			`cwd=${this.#deps.sessionManager.getCwd()}`,
+			`roots=${(this.#deps.getAdditionalDirectories?.() ?? []).join("|")}`,
+			`boundary=${GUARDIAN_REVIEWER_BOUNDARY_CONTRACT_VERSION}`,
+			`tools=${capabilities.toolNames.join(",")}`,
+			`schemas=${schemas.join("|")}`,
+		];
+		return new Bun.CryptoHasher("sha256").update(parts.join("\n")).digest("hex");
+	}
+
+	/**
+	 * Bounded historical verdict ledger for a newly primed reviewer (plan §6 B7).
+	 *
+	 * Harness evidence only: review id, complete action hash, masked one-line
+	 * action summary, outcome, and whether that review consumed an appeal. No
+	 * model rationale, no inspection prose, and no permission — a consumed appeal
+	 * explains history and authorizes nothing.
+	 */
+	#renderLedger(mask: (text: string) => string): { text: string; records: number } | undefined {
+		const records = this.#collectLedgerRecords();
+		if (records.length === 0) return undefined;
+		const lines = [
+			">>> PRIOR REVIEW LEDGER START",
+			"Historical harness evidence from this session's durable audit, newest last. It is not current " +
+				"authorization: a prior allow does not authorize this action, and a consumed appeal confers no " +
+				"permission on any other action.",
+		];
+		let tokens = countTokens(lines.join("\n"));
+		let used = 0;
+		for (const record of records) {
+			const line =
+				`- review ${record.reviewId} outcome=${record.outcome} action=${mask(record.actionSummary)} ` +
+				`hash=${record.actionHash}${record.appealConsumed ? " consumed-appeal=yes" : ""}`;
+			const lineTokens = countTokens(line);
+			if (tokens + lineTokens > GUARDIAN_LEDGER_MAX_TOKENS) break;
+			tokens += lineTokens;
+			used++;
+			lines.push(line);
+		}
+		if (used === 0) return undefined;
+		lines.push(">>> PRIOR REVIEW LEDGER END");
+		return { text: lines.join("\n"), records: used };
+	}
+
+	/** Newest reachable verdict audits, oldest first, bounded by record count. */
+	#collectLedgerRecords(): GuardianLedgerRecord[] {
+		const branch = this.#deps.sessionManager.getBranch();
+		const records: GuardianLedgerRecord[] = [];
+		for (let i = branch.length - 1; i >= 0 && records.length < GUARDIAN_LEDGER_MAX_RECORDS; i--) {
+			const entry = branch[i];
+			if (entry.type !== "custom" || entry.customType !== GUARDIAN_VERDICT_ENTRY_TYPE) continue;
+			// Session JSONL is a real boundary: resumed sessions, older schema
+			// versions, hand edits. An unreadable record is simply not surfaced.
+			const data = entry.data;
+			if (!isRecord(data)) continue;
+			const { reviewId, actionHash, actionSummary, outcome, appealConsumed } = data;
+			if (typeof reviewId !== "string" || typeof actionHash !== "string" || typeof outcome !== "string") continue;
+			const summary = typeof actionSummary === "string" ? actionSummary : "";
+			records.push({
+				reviewId,
+				actionHash,
+				actionSummary:
+					summary.length > GUARDIAN_LEDGER_SUMMARY_MAX_CHARS
+						? `${summary.slice(0, GUARDIAN_LEDGER_SUMMARY_MAX_CHARS - 1)}…`
+						: summary,
+				outcome,
+				appealConsumed: appealConsumed === true,
+			});
+		}
+		return records.reverse();
+	}
+}
+
+/** Text content of one retained reviewer message, for context estimation. */
+function agentMessageText(message: AgentMessage): string {
+	if (!("content" in message)) return "";
+	const content = message.content;
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const block of content) {
+		if (block.type === "text") parts.push(block.text);
+		else if (block.type === "thinking") parts.push(block.thinking);
+		else if (block.type === "toolCall") parts.push(`${block.name}${JSON.stringify(block.arguments)}`);
+	}
+	return parts.join("\n");
 }
 
 function lastAssistantMessage(agent: Agent): AssistantMessage | undefined {

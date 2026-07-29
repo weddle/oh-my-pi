@@ -1,10 +1,11 @@
 /**
- * Reviewer runtime contracts (plan §9 "Reviewer runtime", items 1-4 and 13-20).
+ * Reviewer runtime and reviewer-state contracts (plan §9 "Reviewer runtime",
+ * items 1-4 and 13-24).
  *
  * Mock models, real read-only tool instances, real fixture files: the reviewer
- * actually reads a file off disk before it decides. Warm-trunk selection,
- * transcript deltas, forks, the ledger, and epoch invalidation belong to the
- * manager slice and are not exercised here.
+ * actually reads a file off disk before it decides, and the manager's trunk,
+ * forks, ledger, re-prime, and epoch behaviour are exercised against a real
+ * transcript builder over a stubbed session branch.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
@@ -19,18 +20,30 @@ import { removeWithRetries } from "@oh-my-pi/pi-utils";
 import { Settings } from "../../src/config/settings";
 import { renderGuardianSystemPrompt } from "../../src/guardian/policy";
 import {
+	GUARDIAN_ASSUMED_CONTEXT_WINDOW_TOKENS,
+	GUARDIAN_FOLLOW_UP_REMINDER,
 	GUARDIAN_INNER_REQUEST_ATTEMPTS,
+	GUARDIAN_LEDGER_MAX_RECORDS,
 	GUARDIAN_MAX_INSPECTION_CALLS,
 	GUARDIAN_MAX_PROVIDER_TURNS,
 	GUARDIAN_MAX_REVIEW_ATTEMPTS,
 	GUARDIAN_REVIEW_DEADLINE_MS,
 	GUARDIAN_VERDICT_CORRECTION_PROMPT,
 	GUARDIAN_VERDICT_MAX_OUTPUT_TOKENS,
+	type GuardianManagerReviewInput,
+	type GuardianReviewerCapabilities,
 	type GuardianReviewRun,
 	GuardianReviewSession,
+	GuardianReviewSessionManager,
 } from "../../src/guardian/review-session";
-import { GUARDIAN_VERDICT_TOOL_NAME, type GuardianReviewRequest } from "../../src/guardian/types";
+import {
+	GUARDIAN_VERDICT_ENTRY_TYPE,
+	GUARDIAN_VERDICT_TOOL_NAME,
+	type GuardianReviewRequest,
+} from "../../src/guardian/types";
 import { SecretObfuscator } from "../../src/secrets/obfuscator";
+import type { SessionEntry, SessionMessageEntry } from "../../src/session/session-entries";
+import type { ReadonlySessionManager } from "../../src/session/session-manager";
 import type { ToolSession } from "../../src/tools";
 import { ReadTool } from "../../src/tools/read";
 
@@ -150,6 +163,17 @@ function contextText(context: Context): string {
 		}
 	}
 	return parts.join("\n");
+}
+
+/** Text in the current reviewer request, excluding retained warm-context history. */
+function latestUserText(context: Context): string {
+	const message = context.messages.findLast(candidate => candidate.role === "user");
+	if (!message) return "";
+	if (typeof message.content === "string") return message.content;
+	return message.content
+		.filter((block): block is Extract<(typeof message.content)[number], { type: "text" }> => block.type === "text")
+		.map(block => block.text)
+		.join("\n");
 }
 
 describe("GuardianReviewSession investigation and verdict", () => {
@@ -519,5 +543,469 @@ describe("GuardianReviewSession masking", () => {
 		expect(result.stats.inspectionTrace[0].result).not.toContain(SECRET);
 		// The provider request that carried the file evidence was masked too.
 		expect(contextText(mock.calls[1].context)).not.toContain(SECRET);
+	});
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Manager: warm trunk, forks, ledger, re-prime, epoch (plan §9 items 18-24)
+// ═══════════════════════════════════════════════════════════════════════════
+
+const BRANCH_TIME = Date.UTC(2026, 0, 1);
+let entrySeq = 0;
+
+function userEntry(text: string): SessionMessageEntry {
+	entrySeq++;
+	return {
+		type: "message",
+		id: `m${entrySeq}`,
+		parentId: null,
+		timestamp: new Date(BRANCH_TIME + entrySeq).toISOString(),
+		message: { role: "user", content: text, timestamp: BRANCH_TIME },
+	};
+}
+
+function verdictAuditEntry(fields: {
+	reviewId: string;
+	actionHash: string;
+	actionSummary: string;
+	outcome: string;
+	rationale: string;
+	appealConsumed?: boolean;
+}): SessionEntry {
+	entrySeq++;
+	return {
+		type: "custom",
+		id: `c${entrySeq}`,
+		parentId: null,
+		timestamp: new Date(BRANCH_TIME + entrySeq).toISOString(),
+		customType: GUARDIAN_VERDICT_ENTRY_TYPE,
+		data: { ...fields, appealConsumed: fields.appealConsumed === true },
+	};
+}
+
+interface ManagerHarness {
+	manager: GuardianReviewSessionManager;
+	mock: MockModel;
+	branch: SessionEntry[];
+	/** Mutable so a test can switch the parent session mid-review. */
+	sessionId: { value: string };
+	counters: { capabilityCalls: number };
+}
+
+function createManager(
+	mock: MockModel,
+	options: { branch?: SessionEntry[]; deadlineMs?: number; sessionId?: { value: string } } = {},
+): ManagerHarness {
+	const branch = options.branch ?? [userEntry("please deploy the release")];
+	const sessionId = options.sessionId ?? { value: "sess-parent" };
+	const counters = { capabilityCalls: 0 };
+	const sessionManager = {
+		getBranch: () => branch,
+		getSessionId: () => sessionId.value,
+		getCwd: () => cwd,
+	} as unknown as ReadonlySessionManager;
+	const manager = new GuardianReviewSessionManager({
+		sessionManager,
+		isSubagent: false,
+		getApiKey: () => "test-api-key",
+		createReviewerCapabilities: async (): Promise<GuardianReviewerCapabilities> => {
+			counters.capabilityCalls++;
+			return { tools: createInspectionTools(), toolNames: ["read"], capabilityText: "CAPABILITY-BLOCK: read" };
+		},
+		streamFn: mock.stream,
+		deadlineMs: options.deadlineMs,
+	});
+	return { manager, mock, branch, sessionId, counters };
+}
+
+function managerInput(overrides: Partial<GuardianManagerReviewInput> = {}): GuardianManagerReviewInput {
+	return {
+		request: request(),
+		model: REVIEWER_MODEL,
+		actionHash: "a".repeat(64),
+		...overrides,
+	};
+}
+
+/** A verdict for every call, so a test only has to script contention. */
+function alwaysVerdict(rationale: string): MockResponse {
+	return { content: [verdictCall({ rationale })] };
+}
+
+describe("GuardianReviewSessionManager trunk reuse", () => {
+	it("primes a trunk with a full transcript, then reuses it with a delta and one committed cursor", async () => {
+		const mock = createMockModel({ handler: () => alwaysVerdict("fine") });
+		const harness = createManager(mock);
+
+		const first = await harness.manager.review(managerInput());
+		harness.branch.push(userEntry("and now restart the workers"));
+		const second = await harness.manager.review(managerInput());
+
+		expect(first.reviewSessionKind).toBe("trunk-new");
+		expect(first.transcriptMode).toBe("full");
+		expect(second.reviewSessionKind).toBe("trunk-reused");
+		expect(second.transcriptMode).toBe("delta");
+		expect(second.verdict?.outcome).toBe("allow");
+		// The warm reviewer keeps its own evidence and only sees the appended turn.
+		const secondTurn = contextText(mock.calls[1].context);
+		expect(secondTurn).toContain("and now restart the workers");
+		expect(secondTurn).toContain("Verdict recorded");
+		expect(mock.calls[1].options?.sessionId).toBe(mock.calls[0].options?.sessionId);
+		// W7's generated capability text is what the reviewer is told it has.
+		expect(contextText(mock.calls[0].context)).toContain("CAPABILITY-BLOCK: read");
+		expect(harness.counters.capabilityCalls).toBe(2);
+	});
+
+	it("injects Codex's follow-up reminder only when exactly one earlier review completed", async () => {
+		const mock = createMockModel({ handler: () => alwaysVerdict("fine") });
+		const harness = createManager(mock);
+
+		await harness.manager.review(managerInput());
+		await harness.manager.review(managerInput());
+		await harness.manager.review(managerInput());
+
+		expect(latestUserText(mock.calls[0].context)).not.toContain(GUARDIAN_FOLLOW_UP_REMINDER);
+		expect(latestUserText(mock.calls[1].context)).toContain(GUARDIAN_FOLLOW_UP_REMINDER);
+		expect(latestUserText(mock.calls[2].context)).not.toContain(GUARDIAN_FOLLOW_UP_REMINDER);
+	});
+
+	it("replaces an idle trunk whose reuse key changed", async () => {
+		const mock = createMockModel({ handler: () => alwaysVerdict("fine") });
+		const harness = createManager(mock);
+
+		await harness.manager.review(managerInput());
+		const swapped = await harness.manager.review(managerInput({ model: makeModel("openai", "reviewer-other") }));
+
+		expect(swapped.reviewSessionKind).toBe("trunk-new");
+		expect(swapped.transcriptMode).toBe("full");
+		// A replaced trunk starts cold: fresh provider identity, no prior evidence.
+		expect(mock.calls[1].options?.sessionId).not.toBe(mock.calls[0].options?.sessionId);
+		expect(mock.calls[1].context.messages).toHaveLength(1);
+	});
+});
+
+describe("GuardianReviewSessionManager contention", () => {
+	it("forks a matching busy trunk from its committed snapshot without mutating it", async () => {
+		const started = Promise.withResolvers<void>();
+		const held = Promise.withResolvers<void>();
+		const mock = createMockModel({
+			handler: async context => {
+				if (contextText(context).includes("hold-me")) {
+					started.resolve();
+					await held.promise;
+				}
+				return alwaysVerdict("fine");
+			},
+		});
+		const harness = createManager(mock);
+
+		// One committed review first, so the trunk has a snapshot worth forking.
+		await harness.manager.review(managerInput());
+		const trunkReview = harness.manager.review(
+			managerInput({ request: request({ resolvedArgs: { command: "hold-me" } }) }),
+		);
+		// Deterministic: the trunk review has reached the provider and holds the trunk.
+		await started.promise;
+		const forked = await harness.manager.review(
+			managerInput({ request: request({ resolvedArgs: { command: "forked" } }) }),
+		);
+		held.resolve();
+		const trunk = await trunkReview;
+
+		expect(trunk.reviewSessionKind).toBe("trunk-reused");
+		expect(forked.reviewSessionKind).toBe("ephemeral");
+		expect(forked.verdict?.outcome).toBe("allow");
+		// The fork starts from committed evidence, not from the in-flight review.
+		const forkTurn = contextText(mock.calls[2].context);
+		expect(forkTurn).toContain("Verdict recorded");
+		expect(forkTurn).not.toContain("hold-me");
+		expect(mock.calls[2].options?.sessionId).not.toBe(mock.calls[0].options?.sessionId);
+
+		// The ephemeral never advanced the trunk: the next trunk review still
+		// continues the trunk's own conversation and its own cursor.
+		harness.branch.push(userEntry("one more turn"));
+		const next = await harness.manager.review(managerInput());
+		expect(next.reviewSessionKind).toBe("trunk-reused");
+		expect(next.transcriptMode).toBe("delta");
+		expect(contextText(mock.calls[3].context)).toContain("hold-me");
+	});
+
+	it("gives a mismatched busy trunk a fresh ephemeral and lets its review finish", async () => {
+		const started = Promise.withResolvers<void>();
+		const held = Promise.withResolvers<void>();
+		const mock = createMockModel({
+			handler: async context => {
+				if (contextText(context).includes("hold-me")) {
+					started.resolve();
+					await held.promise;
+				}
+				return alwaysVerdict("fine");
+			},
+		});
+		const harness = createManager(mock);
+
+		const trunkReview = harness.manager.review(
+			managerInput({ request: request({ resolvedArgs: { command: "hold-me" } }) }),
+		);
+		// Deterministic: the trunk review is in flight and the trunk is busy.
+		await started.promise;
+		const stranger = await harness.manager.review(
+			managerInput({ model: makeModel("openai", "reviewer-other") }),
+		);
+		held.resolve();
+		const trunk = await trunkReview;
+
+		expect(stranger.reviewSessionKind).toBe("ephemeral");
+		// A stale-key fork inherits nothing at all.
+		expect(mock.calls[1].context.messages).toHaveLength(1);
+		expect(contextText(mock.calls[1].context)).not.toContain("hold-me");
+		// The unrelated in-flight review was never aborted.
+		expect(trunk.verdict?.outcome).toBe("allow");
+		expect(trunk.reviewSessionKind).toBe("trunk-new");
+	});
+
+	it("creates exactly one trunk under simultaneous first reviews", async () => {
+		// Every request is held until all three reviews have reached the provider,
+		// so the three selections are genuinely simultaneous without a wall clock.
+		const allStarted = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		let started = 0;
+		const mock = createMockModel({
+			handler: async () => {
+				started++;
+				if (started === 3) allStarted.resolve();
+				await gate.promise;
+				return alwaysVerdict("fine");
+			},
+		});
+		const harness = createManager(mock);
+
+		const pending = Promise.all([
+			harness.manager.review(managerInput()),
+			harness.manager.review(managerInput()),
+			harness.manager.review(managerInput()),
+		]);
+		await allStarted.promise;
+		gate.resolve();
+		const results = await pending;
+
+		const kinds = results.map(result => result.reviewSessionKind);
+		expect(kinds.filter(kind => kind === "trunk-new")).toHaveLength(1);
+		expect(kinds.filter(kind => kind === "ephemeral")).toHaveLength(2);
+		expect(harness.manager.hasTrunk).toBe(true);
+		// Every reviewer dialed with its own provider/cache identity.
+		const identities = new Set(mock.calls.map(call => call.options?.sessionId));
+		expect(identities.size).toBe(3);
+	});
+});
+
+describe("GuardianReviewSessionManager context maintenance", () => {
+	it("re-primes once on context pressure and reports a resync", async () => {
+		const mock = createMockModel({ handler: () => alwaysVerdict("fine") });
+		// A 1k window makes the vendored policy alone cross the 80% threshold, so
+		// the second review cannot reuse the warm conversation.
+		const tiny = { ...REVIEWER_MODEL, contextWindow: 1_000 };
+		const harness = createManager(mock);
+
+		const first = await harness.manager.review(managerInput({ model: tiny }));
+		harness.branch.push(userEntry("second turn"));
+		const second = await harness.manager.review(managerInput({ model: tiny }));
+
+		expect(first.transcriptMode).toBe("full");
+		expect(second.reviewSessionKind).toBe("trunk-reused");
+		expect(second.transcriptMode).toBe("resync");
+		expect(second.verdict?.outcome).toBe("allow");
+		// The conversation and the provider cache identity were both discarded.
+		expect(mock.calls[1].context.messages).toHaveLength(1);
+		expect(mock.calls[1].options?.sessionId).not.toBe(mock.calls[0].options?.sessionId);
+		expect(contextText(mock.calls[1].context)).toContain("please deploy the release");
+	});
+
+	it("keeps reusing the trunk when the context window is unknown", async () => {
+		expect(GUARDIAN_ASSUMED_CONTEXT_WINDOW_TOKENS).toBe(128_000);
+		const mock = createMockModel({ handler: () => alwaysVerdict("fine") });
+		const unknown = { ...REVIEWER_MODEL, contextWindow: 0 };
+		const harness = createManager(mock);
+
+		await harness.manager.review(managerInput({ model: unknown }));
+		harness.branch.push(userEntry("second turn"));
+		const second = await harness.manager.review(managerInput({ model: unknown }));
+
+		expect(second.reviewSessionKind).toBe("trunk-reused");
+		expect(second.transcriptMode).toBe("delta");
+		expect(mock.calls[1].options?.sessionId).toBe(mock.calls[0].options?.sessionId);
+	});
+
+	it("recovers from one classified overflow and fails closed on a second", async () => {
+		let overflows = 0;
+		const mock = createMockModel({
+			handler: () => {
+				overflows++;
+				return overflows === 1 ? { throw: "prompt is too long" } : alwaysVerdict("recovered");
+			},
+		});
+		const harness = createManager(mock);
+
+		const recovered = await harness.manager.review(managerInput());
+
+		expect(recovered.verdict?.rationale).toBe("recovered");
+		expect(recovered.transcriptMode).toBe("resync");
+		expect(mock.calls).toHaveLength(2);
+		expect(mock.calls[1].options?.sessionId).not.toBe(mock.calls[0].options?.sessionId);
+
+		const alwaysOverflowing = createMockModel({ handler: () => ({ throw: "prompt is too long" }) });
+		const closed = createManager(alwaysOverflowing);
+		const failed = await closed.manager.review(managerInput());
+
+		expect(failed.verdict).toBeUndefined();
+		expect(failed.failure?.kind).toBe("context-overflow");
+		// Exactly one re-prime: the second overflow is terminal.
+		expect(alwaysOverflowing.calls).toHaveLength(2);
+	});
+});
+
+describe("GuardianReviewSessionManager ledger and reset", () => {
+	it("gives every newly primed reviewer the bounded prior-verdict ledger", async () => {
+		const branch: SessionEntry[] = [
+			userEntry("earlier work"),
+			verdictAuditEntry({
+				reviewId: "rev-old",
+				actionHash: "b".repeat(64),
+				actionSummary: "bash(rm -rf build)",
+				outcome: "deny",
+				rationale: "MODEL-RATIONALE-MUST-NOT-APPEAR",
+			}),
+			verdictAuditEntry({
+				reviewId: "rev-appealed",
+				actionHash: "c".repeat(64),
+				actionSummary: "bash(rm -rf dist)",
+				outcome: "allow",
+				rationale: "MODEL-RATIONALE-MUST-NOT-APPEAR",
+				appealConsumed: true,
+			}),
+		];
+		const mock = createMockModel({ handler: () => alwaysVerdict("fine") });
+		const harness = createManager(mock, { branch });
+
+		const result = await harness.manager.review(managerInput());
+
+		expect(result.ledgerRecords).toBe(2);
+		const prompt = contextText(mock.calls[0].context);
+		expect(prompt).toContain("PRIOR REVIEW LEDGER");
+		expect(prompt).toContain("rev-old");
+		expect(prompt).toContain("rev-appealed");
+		expect(prompt).toContain("b".repeat(64));
+		expect(prompt).toContain("consumed-appeal=yes");
+		// Historical evidence only: never rationale, never authorization.
+		expect(prompt).not.toContain("MODEL-RATIONALE-MUST-NOT-APPEAR");
+		expect(prompt).toContain("It is not current authorization");
+
+		// A warm reuse does not repeat the ledger.
+		harness.branch.push(userEntry("next turn"));
+		const second = await harness.manager.review(managerInput());
+		expect(second.ledgerRecords).toBe(0);
+		expect(latestUserText(mock.calls[1].context)).not.toContain("PRIOR REVIEW LEDGER");
+	});
+
+	it("bounds the ledger to the newest records and omits nothing else", async () => {
+		const branch: SessionEntry[] = [userEntry("earlier work")];
+		for (let i = 0; i < GUARDIAN_LEDGER_MAX_RECORDS + 5; i++) {
+			branch.push(
+				verdictAuditEntry({
+					reviewId: `rev-${i}`,
+					actionHash: `${i}`.padStart(64, "0"),
+					actionSummary: `bash(step-${i})`,
+					outcome: "allow",
+					rationale: "hidden",
+				}),
+			);
+		}
+		const mock = createMockModel({ handler: () => alwaysVerdict("fine") });
+		const harness = createManager(mock, { branch });
+
+		const result = await harness.manager.review(managerInput());
+
+		expect(result.ledgerRecords).toBe(GUARDIAN_LEDGER_MAX_RECORDS);
+		const prompt = contextText(mock.calls[0].context);
+		expect(prompt).toContain("rev-24");
+		expect(prompt).not.toContain("rev-0 ");
+	});
+
+	it("emits no ledger for a session with no prior audits", async () => {
+		const mock = createMockModel({ handler: () => alwaysVerdict("fine") });
+		const harness = createManager(mock);
+
+		const result = await harness.manager.review(managerInput());
+
+		expect(result.ledgerRecords).toBe(0);
+		expect(contextText(mock.calls[0].context)).not.toContain("PRIOR REVIEW LEDGER");
+	});
+
+	it("voids an in-flight review when the branch is reset", async () => {
+		const started = Promise.withResolvers<void>();
+		const held = Promise.withResolvers<void>();
+		const mock = createMockModel({
+			handler: async () => {
+				started.resolve();
+				await held.promise;
+				return alwaysVerdict("too late");
+			},
+		});
+		const harness = createManager(mock);
+
+		const pending = harness.manager.review(managerInput());
+		await started.promise;
+		harness.manager.reset("branch rewind");
+		held.resolve();
+		const result = await pending;
+
+		expect(result.verdict).toBeUndefined();
+		expect(result.failure?.kind).toBe("stale-session");
+		expect(harness.manager.hasTrunk).toBe(false);
+		expect(harness.manager.epoch).toBe(1);
+	});
+
+	it("voids a verdict formed against a session that was switched away", async () => {
+		const sessionId = { value: "sess-parent" };
+		const mock = createMockModel({
+			handler: async () => {
+				// The parent session moves while the reviewer is still deciding.
+				sessionId.value = "sess-other";
+				return alwaysVerdict("stale");
+			},
+		});
+		const harness = createManager(mock, { sessionId });
+
+		const result = await harness.manager.review(managerInput());
+
+		expect(result.verdict).toBeUndefined();
+		expect(result.failure).toEqual({ kind: "stale-session", reason: "stale-session" });
+	});
+
+	it("fails closed without a provider request when the reviewer cannot be equipped", async () => {
+		const mock = createMockModel({ handler: () => alwaysVerdict("never") });
+		const harness = createManager(mock);
+		const manager = new GuardianReviewSessionManager({
+			sessionManager: {
+				getBranch: () => harness.branch,
+				getSessionId: () => "sess-parent",
+				getCwd: () => cwd,
+			} as unknown as ReadonlySessionManager,
+			isSubagent: false,
+			getApiKey: () => "test-api-key",
+			createReviewerCapabilities: async () => {
+				throw new Error("inspection toolset unavailable");
+			},
+			streamFn: mock.stream,
+		});
+
+		const result = await manager.review(managerInput());
+
+		expect(result.failure?.kind).toBe("reviewer-unavailable");
+		expect(result.failure?.reason).toContain("inspection toolset unavailable");
+		expect(result.reviewSessionKind).toBeUndefined();
+		expect(result.transcriptMode).toBeUndefined();
+		expect(mock.calls).toHaveLength(0);
+		expect(manager.hasTrunk).toBe(false);
 	});
 });
