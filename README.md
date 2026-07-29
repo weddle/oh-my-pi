@@ -33,9 +33,9 @@ system, while adding **Guardian** as a second approval axis.
 
 Normal omp policy still decides **when** a tool call requires authorization.
 Guardian can decide **who** reviews that escalation: the human at the keyboard,
-or a dedicated one-shot reviewer model. Every automatic approval, reviewer
-selection, denial, and reviewer failure is visible and written to the session
-audit log.
+or a warm, session-scoped reviewer `Agent` with bounded local inspection
+tools. Every automatic approval, reviewer selection, denial, and reviewer
+failure is visible and written to the session audit log.
 
 The initial Guardian work is based on upstream omp `v17.1.6`. The fork keeps
 the upstream `main` branch available separately; `feat/guardian-auto-review` is
@@ -70,46 +70,67 @@ flowchart LR
     P -->|deny| B[Block]
     P -->|approval required| S{Provider safety check}
     S -->|pending| H[Human-only acknowledgement]
-    S -->|clear| G{Guardian enabled here?}
+    S -->|clear| I{Covering grant from an already-approved root?}
+    I -->|yes| X
+    I -->|no| G{Guardian enabled here?}
     G -->|no| H2[Existing human or headless behavior]
-    G -->|yes| R[One-shot reviewer model]
-    R -->|allow| X
-    R -->|deny or unavailable| B
+    G -->|yes| M[Warm trunk reviewer, or ephemeral fork under contention]
+    M --> R[read / grep / glob investigation]
+    R --> V[guardian_verdict]
+    V -->|allow| X
+    V -->|deny or unavailable| B
 ```
 
 Hard policy denies and provider safety checks stay ahead of Guardian. Guardian
-never bypasses either. The reviewer receives a bounded session transcript,
-secret-masked when the session has masking enabled, plus the exact resolved
-action as untrusted evidence. An allow continues through the existing approved
-wrapper path, including extension vetoes. A denial or reviewer failure blocks
-only that action.
+never bypasses either. The reviewer is a session-scoped `Agent` that receives
+a bounded transcript plus the exact resolved action as untrusted evidence,
+secret-masked when the session has masking enabled, and may call `read`,
+`grep`, and `glob` against the session's cwd, configured additional
+directories, and the action's own explicit path arguments before terminating
+with exactly one `guardian_verdict` call. The whole review — every provider
+turn, inspection call, and forced-verdict correction — shares one 90-second
+deadline. A first review in a session builds the reviewer from scratch and
+sends the full transcript; a later review in the same session reuses that
+warm reviewer and its provider-session identity, sending only the transcript
+delta, unless a concurrent approval finds it busy, in which case a
+short-lived fork reviews a snapshot of its last committed state without
+mutating the trunk. An allow continues through the existing approved wrapper
+path, including extension vetoes. A denial or reviewer failure blocks only
+that action.
 
-### Important Codex difference: no investigation tools
+### Local inspection is bounded, not a full sandbox
 
 > [!IMPORTANT]
-> Unlike Codex Guardian, this fork's Guardian **cannot inspect files or run
-> read-only checks before deciding**. Codex runs its reviewer as a locked-down,
-> read-only tool-capable session. This fork makes one schema-validated model
-> call with no reviewer tools. This is a meaningful parity limitation.
+> This fork's Guardian reviewer can call `read`, `grep`, and `glob` before
+> deciding, matching Codex's tool-equipped investigation loop in shape. It
+> remains narrower than Codex by design: Codex runs its reviewer inside an OS
+> permission-profile sandbox with a managed network proxy, while this fork
+> enforces the same read-only, local-only boundary in-process — confined to
+> the session's cwd, any configured additional workspace directories, and the
+> explicit path-valued arguments of the action under review. Remote URLs,
+> internal URIs, and SSH targets are rejected using the real tools' own
+> target parsers, not a scheme blacklist.
 
-The reviewer sees the exact arguments of the action currently awaiting
-approval, but referenced resources are not expanded automatically:
+The reviewer sees a bounded rendering of the action's arguments, bound to the
+complete canonical action by its SHA-256 fingerprint, and can choose to inspect
+referenced local resources within its bounded roots — but that inspection is
+not unlimited:
 
 | Action awaiting approval | What this Guardian sees | What it does not see |
 | --- | --- | --- |
-| `eval` with JavaScript or Python supplied inline | The complete submitted code and the other `eval` arguments. | Files that the code opens or executes by path. |
-| `bash` with inline code, such as `python3 -c '…'` or a heredoc | The complete shell command, including the inline program. | Files or network responses that the command accesses at runtime. |
-| `bash` executing `python3 goodorbad.py` | The complete command, working directory, timeout, and supplied environment arguments. | The current contents of `goodorbad.py`. |
-| `bash` executing an authored, downloaded, or pre-existing script | The command plus bounded transcript context about earlier activity. | The script contents merely because it was previously written, edited, downloaded, or already present. |
+| `eval` with JavaScript or Python supplied inline | The complete submitted code and the other `eval` arguments, plus any local file it chooses to `read`/`grep`/`glob` inside the session's roots. | Network responses, files outside those roots, and anything the code generates only at runtime. |
+| `bash` with inline code, such as `python3 -c '…'` or a heredoc | The complete shell command, including the inline program, plus any local file it chooses to inspect inside the session's roots. | Files or network responses the command accesses at runtime that were not already on disk inside those roots. |
+| `bash` executing `python3 goodorbad.py` | The complete command, working directory, timeout, and supplied environment arguments; it may `read` or `grep` `goodorbad.py` directly when the script resolves inside the session's roots. | The script's contents when it resolves outside those roots, when the `read`/`grep`/`glob` capability is disabled by `tools.approval`, or when the 12-call inspection ceiling is already spent. |
+| `bash` executing an authored, downloaded, or pre-existing script | The command, bounded transcript context, and direct inspection of the script when it is inside the session's roots. | Content outside the session's roots, and any inspection beyond the review's 8-provider-turn / 12-inspection-call / 90-second ceilings. |
 
-Earlier tool calls are compressed in the review transcript—for example, a
-successful write may appear only as `write(goodorbad.py) ⇒ ok`—and older
-context may be truncated. Consequently, approval of
-`python3 goodorbad.py` means the reviewer accepted the execution request from
-the command and available context; it is **not an attestation that the reviewer
-inspected or approved the script's source**. When that missing evidence matters,
-the policy tells the reviewer to lean conservative, so this limitation can
-also cause denials that Codex could resolve by inspecting local state.
+Approval of `python3 goodorbad.py` therefore means the reviewer had bounded
+opportunity to inspect the script, the transcript, and the action arguments —
+not that it necessarily exercised that opportunity within the shared
+ceilings, or that the script sat inside its allowed roots. A denied
+inspection tool or an out-of-root target narrows the evidence rather than
+failing the whole review; the policy tells the reviewer to lean conservative
+when it cannot verify local state, so this bound can still cause denials that
+Codex's whole-filesystem sandbox could resolve.
 
 ### Approval modes and Guardian
 

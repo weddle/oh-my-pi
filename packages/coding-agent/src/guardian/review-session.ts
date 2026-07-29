@@ -69,13 +69,9 @@ import {
 } from "./types";
 
 /**
- * Codex's whole-review wall clock (`guardian/mod.rs:46`). Restored to 90s now
- * that investigation round trips exist: one deadline covers provider requests,
- * tool execution, the correction turn, outer retries, and backoff.
- *
- * Deliberately a different symbol from the one-shot path's 60s
- * `GUARDIAN_REVIEW_TIMEOUT_MS`: both files are re-exported by `./index`, so
- * reusing the name would collide until W10 deletes the one-shot executor.
+ * Codex's whole-review wall clock (`guardian/mod.rs:46`). One deadline covers
+ * provider requests, tool execution, the correction turn, outer retries, and
+ * backoff.
  */
 export const GUARDIAN_REVIEW_DEADLINE_MS = 90_000;
 
@@ -125,7 +121,7 @@ export const GUARDIAN_VERDICT_CORRECTION_PROMPT =
 	"insufficient to establish that the action is safe and authorized, deny.";
 
 /**
- * Codex's warm-reviewer follow-up reminder, verbatim (`review_session.rs:711-753`).
+ * Codex's warm-reviewer follow-up reminder, verbatim (`context/guardian_followup_review_reminder.rs:20-26`).
  *
  * Codex supplies it as a developer fragment. This reviewer `Agent` has one fixed
  * system prompt, so the manager injects it as a clearly delimited,

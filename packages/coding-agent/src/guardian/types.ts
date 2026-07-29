@@ -1,6 +1,5 @@
 /**
- * Shared vocabulary for the one-shot guardian reviewer.
- *
+ * Shared vocabulary for the Guardian approval reviewer.
  * The guardian is a second approval axis: tool policy decides *when* an action
  * escalates, a `GuardianGate` can decide *who* reviews that escalation. The
  * verdict shape matches the vendored Codex policy, which emits `critical` and
@@ -20,7 +19,7 @@ import type { ApprovalMode } from "../tools/approval";
 export type GuardianRisk = "low" | "medium" | "high" | "critical";
 export type GuardianUserAuthorization = "unknown" | "low" | "medium" | "high";
 
-/** Terminal tool contract shared by the one-shot bridge and reviewer runtime. */
+/** Terminal tool contract for the session-scoped reviewer runtime. */
 export const GUARDIAN_VERDICT_TOOL_NAME = "guardian_verdict";
 export const GUARDIAN_VERDICT_TOOL_DESCRIPTION =
 	"Report the guardian assessment of the planned action: its intrinsic risk, the user authorization the transcript establishes, the resulting allow/deny outcome, and one concise sentence of rationale.";

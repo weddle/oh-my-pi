@@ -34,15 +34,17 @@ function inputOf(overrides?: Partial<GuardianPromptInput>): GuardianPromptInput 
 		escalationReason: "matched destructive pattern",
 		approvalMode: "write",
 		actionHash: "hash-abc",
+		capabilityText:
+			">>> REVIEWER CAPABILITIES START\nInstalled inspection tools: read, grep, glob.\n>>> REVIEWER CAPABILITIES END",
 		...overrides,
 	};
 }
 
 describe("buildGuardianUserPrompt structure", () => {
-	it("keeps the truthful no-tools capability block and puts the action last", () => {
+	it("includes the installed capability block and puts the action last", () => {
 		const prompt = buildGuardianUserPrompt(inputOf());
 
-		expect(prompt).toContain("You have no tools in this review");
+		expect(prompt).toContain("Installed inspection tools: read, grep, glob.");
 		const order = [
 			">>> HARNESS CONTEXT START",
 			">>> REVIEWER CAPABILITIES START",

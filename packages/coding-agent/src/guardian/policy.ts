@@ -5,9 +5,9 @@
  * invalidate the rationale for the default.
  *
  * Both files are byte-for-byte copies of `openai/codex` @ `4d1f66b`; see
- * `../prompts/guardian/NOTICE`. Harness-specific facts (no reviewer tools,
- * subagent provenance, truncation flags) belong in the variable user message
- * built by `./prompt`, never in these files.
+ * `../prompts/guardian/NOTICE`. Harness-specific facts (installed inspection
+ * capabilities, subagent provenance, truncation flags) belong in the variable
+ * user message built by `./prompt`, never in these files.
  */
 import guardianPolicy from "../prompts/guardian/policy.md" with { type: "text" };
 import guardianPolicyTemplate from "../prompts/guardian/policy_template.md" with { type: "text" };

@@ -41,10 +41,14 @@ interactive and headless surfaces.
 
 ## Guardian automatic review
 
-Guardian makes one schema-validated model call from the existing outer tool
-wrapper. An allow continues the normal approved path; a denial or reviewer
-failure returns a blocking tool error. It never runs for a call already allowed
-by the active mode or `tools.approval.<tool>`.
+Guardian runs a session-scoped reviewer `Agent` from the existing outer tool
+wrapper. The reviewer may call bounded local `read`, `grep`, and `glob` tools
+before terminating the review with exactly one `guardian_verdict` call. An
+allow continues the normal approved path; a denial or reviewer failure
+returns a blocking tool error. It never runs for a call already allowed by
+the active mode, `tools.approval.<tool>`, or an inherited approval grant
+covering the same or a lower tier within the currently authorized root
+action tree.
 
 There is one user-facing root selector, not a separate Guardian toggle:
 
@@ -108,29 +112,63 @@ still runs through policy, provider safety, and a fresh Guardian verdict.
 ### Coverage and evidence
 
 Guardian runs at the outermost model-issued approval wrapper, matching the
-human approval boundary. It does not re-review nested dispatches inside an
-already-approved `xd://` write or eval bridge. `tools.approval.<tool>: deny` is
-checked first. Provider `pending_safety_checks` also stay ahead of Guardian:
-only a human can acknowledge them, and they fail closed without a UI.
+human approval boundary. An already-authorized root action carries a
+bounded, tier-scoped approval grant (`ToolApprovalGrant`); its own nested
+dispatches — an approved `xd://` write, an eval bridge call, or any other
+wrapped nested tool inside that same root action tree — may inherit that
+grant only for a generic same-or-lower-tier prompt. The grant never
+suppresses an explicit per-tool prompt, a tool `override`, a hard deny, or a
+provider safety check, and it never covers a later, unrelated root action.
+The first 64 covered descendant call ids plus an overflow count are recorded
+to a durable `guardian-approval-coverage` entry, never injected into the
+primary model's context. `xd://` dispatch and the JavaScript/Python/Ruby/Julia
+eval bridges now derive this context explicitly; nested dispatch that lacks a
+trusted parent context fails closed instead of falling back to `yolo`.
+`tools.approval.<tool>: deny` is checked first. Provider
+`pending_safety_checks` also stay ahead of Guardian: only a human can
+acknowledge them, and they fail closed without a UI.
 
-The reviewer has no tools. Its evidence is a bounded markdown session
-transcript plus the resolved tool name, arguments, approval mode, and escalation
-reason, with the action placed last. Transcript and action text are untrusted;
-subagent instructions are identified as parent-agent-authored. Secret masking
-is applied when the session has an obfuscator. The transcript budget is 32,000
-characters and truncation or degraded archive recovery is stated in the prompt
-and audit.
+The reviewer is a session-scoped `Agent`, not a single stateless call. Its
+evidence is an entry-shaped session transcript — first and latest user turns
+anchored, the remainder filled newest-first under independent
+10,000-approximate-token message and tool budgets (2,000/1,000 tokens per
+entry, at most 40 recent non-user entries) — plus the resolved tool name, a
+bounded argument rendering bound to the complete action by its exact hash, the
+approval mode, and the escalation reason, with the action placed last. It may
+also call bounded `read`, `grep`, and `glob` tools to inspect
+local state inside the session's cwd, its configured additional
+directories, and the action's own explicit path arguments before
+terminating the review with exactly one `guardian_verdict` call; see the
+[README](../README.md#local-inspection-is-bounded-not-a-full-sandbox) for
+the exact boundary and its Codex-parity limitations. A first review in a
+session builds the reviewer from scratch and sends the full transcript
+(`transcriptMode: full`); a later review in the same session reuses that
+warm reviewer and its provider-session/prompt-cache identity, sending only
+the transcript delta (`delta`), unless a history rewrite or context-pressure
+re-prime forces a fresh full resync (`resync`). A concurrent approval that
+finds the warm reviewer busy runs against a short-lived fork of its last
+committed state instead of serializing behind it or mutating it. The whole
+review — every provider turn, inspection call, and forced-verdict correction
+— shares one 90-second deadline. Transcript, inspection results, and action
+text are all untrusted evidence; subagent instructions are identified as
+parent-agent-authored. Secret masking is applied when the session has an
+obfuscator.
 
-Every review appends a durable `guardian-verdict` custom entry to session JSONL,
-including the review/action ids and hash, outcome, risk, authorization,
-rationale, selected model, timing, attempt count, transcript flags, and whether
-an appeal was consumed. Breaker trips append `guardian-breaker`. Visible allow
-and interactively confirmed reviewer-selection cards survive transcript reload
+Every review appends a durable `guardian-verdict` custom entry to session
+JSONL: the review/action ids and hash, outcome, risk, authorization,
+rationale, the exact `provider/id` dialed, timing, provider-turn and outer
+review-attempt counts, review-session kind (`trunk-new` / `trunk-reused` /
+`ephemeral`), transcript mode, transcript/action truncation flags, inspection
+call count and a bounded masked inspection trace, and whether an appeal was
+consumed. Breaker trips append `guardian-breaker`. Visible allow and
+interactively confirmed reviewer-selection cards survive transcript reload
 but are excluded from the primary model's context.
 
-Guardian's vendored Codex policy mentions investigation tools, but this v1
-reviewer cannot open files, inspect external state, or use vision. It must decide
-only from supplied evidence.
+Guardian's vendored Codex policy describes a tool-equipped investigation
+loop; this reviewer now matches that shape within the boundary above. It
+still cannot inspect external network state or use vision, and a review that
+exhausts its inspection-call, provider-turn, or deadline ceiling decides from
+the evidence already gathered rather than blocking indefinitely.
 
 ### Subagents
 

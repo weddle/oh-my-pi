@@ -33,7 +33,7 @@ This is a clean replacement, not a second Guardian path. Delete the one-shot com
 | First and latest user turns retained; recent other entries selected newest-first | `prompt.rs:337-408` |
 | User, assistant, tool call, and tool-result evidence retained | `prompt.rs:411-521` |
 | Structured four-field verdict | `mod.rs:61-68` |
-| Warm reviewer receives a one-time follow-up reminder | `review_session.rs:711-753, 880-885` |
+| Warm reviewer receives a one-time follow-up reminder | `context/guardian_followup_review_reminder.rs:20-26`; `review_session.rs:880-885` |
 | Session failures fail closed but do not count as model denials | `review.rs:434-553, 606-623` |
 
 ### Current OMP gaps
@@ -729,6 +729,7 @@ These are reasonable OMP adaptations, not silent substitutions.
 10. **Explicit manager-only infrastructure outcomes.** The runtime adds `stale-session` for a B8 epoch mismatch and `reviewer-unavailable` when the request-scoped capability factory cannot construct the reviewer. Both are `unavailable`, never model denials, and exist so the manager's single-call contract fails closed without collapsing auditable causes.
 11. **Manager-owned resync mode.** A deterministic pressure/overflow re-prime reports `transcriptMode: "resync"` even though the transcript builder renders the current full branch. The builder reserves `resync` for an invalid supplied cursor; manufacturing a false cursor solely to obtain that label would weaken cursor integrity.
 12. **Stable boundary contract in the warm reuse key.** The reuse key includes real cwd, configured additional roots, and the versioned Guardian inspection-boundary contract, not per-action target roots. Explicit path-valued targets remain request-scoped authority enforced by the capability wrapper; including them in the key would force a new trunk for nearly every action and defeat warm reuse.
+13. **Native no-follow traversal instead of post-filtering returned matches.** OMP realpath-validates every supplied inspection root and target, then relies on `pi-natives` grep/glob traversal with `FollowLinks::Never`; those schemas expose no follow-links option. Focused tests prove recursive glob/grep omit content behind an in-root symlink to an outside directory. This avoids parsing renderer output as an authority boundary, but retains a narrow filesystem TOCTOU risk if a path is swapped after validation. The goal explicitly does not claim a hard security boundary.
 
 `pi-ai` classifies the outer transient/provider failures required by B5 through `AIError`; deviation 9 is limited to provider-specific inner request retry controls.
 
