@@ -14,7 +14,14 @@ import type { Settings } from "../../config/settings";
 import { clampGuardianRationale } from "../../guardian/gate";
 import type { GuardianOutcome } from "../../guardian/types";
 import type { Theme } from "../../modes/theme/theme";
-import { type ApprovalMode, formatApprovalPrompt, resolveApproval, truncateForPrompt } from "../../tools/approval";
+import {
+	type ApprovalMode,
+	formatApprovalPrompt,
+	resolveApproval,
+	toolTierCovers,
+	truncateForPrompt,
+} from "../../tools/approval";
+import type { ToolApprovalGrant } from "../../tools/context";
 import { defaultLoadModeForToolName } from "../../tools/essential-tools";
 import { normalizeToolEventInput, resolveToolEventInput } from "../tool-event-input";
 import { applyToolProxy } from "../tool-proxy";
@@ -122,6 +129,8 @@ function safetyCheckLines(checks: readonly ComputerSafetyCheck[]): string[] {
 	});
 }
 
+const MAX_COVERED_DESCENDANT_CALL_IDS = 64;
+
 /**
  * Wraps a tool with extension callbacks for interception.
  * - Emits tool_call event before execution (can block)
@@ -159,35 +168,61 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		onUpdate?: AgentToolUpdateCallback<TDetails, TParameters>,
 		context?: AgentToolContext,
 	): Promise<AgentToolResult<TDetails, TParameters>> {
-		// 1. Check approval policy (before extension handlers).
-		// CLI `--auto-approve` / `--yolo` sets approval mode to yolo.
-		// User `tools.approval.<tool>` policies are still applied in all modes.
+		// 1. Resolve approval policy before extension handlers. CLI
+		// `--auto-approve` / `--yolo` sets approval mode to yolo, while user
+		// `tools.approval.<tool>` policies remain authoritative in every mode.
 		const cliAutoApprove = context?.autoApprove === true;
 		const settings: Settings | undefined = context?.settings;
 		const configuredMode = (settings?.get("tools.approvalMode") ?? "yolo") as ApprovalMode;
-		const approvalMode: ApprovalMode = cliAutoApprove ? "yolo" : configuredMode;
+		const liveApprovalMode: ApprovalMode = cliAutoApprove ? "yolo" : configuredMode;
+		// Mode changes apply to later roots. Descendants retain the mode under
+		// which their root authority was created, while live hard gates below
+		// still resolve from current tool declarations and user policies.
+		const approvalMode = context?.approvalGrant?.approvalMode ?? liveApprovalMode;
 		const userPolicies = (settings?.get("tools.approval") ?? {}) as Record<string, unknown>;
 		const resolvedArgs = approvalArgs(params, context);
 		const resolved = resolveApproval(this.tool, resolvedArgs, approvalMode, userPolicies);
+
+		// Hard tool and user denies always win before inherited authority,
+		// Guardian, human prompts, or extensions can observe the action.
 		if (resolved.policy === "deny") {
+			if (resolved.source === "tool") {
+				throw new Error(
+					`Tool "${this.tool.name}" is blocked by tool policy.${resolved.reason ? `\nReason: ${resolved.reason}` : ""}`,
+				);
+			}
 			throw new Error(
 				`Tool "${this.tool.name}" is blocked by user policy.\n` +
 					`To allow: remove "tools.approval.${this.tool.name}: deny" from config.`,
 			);
 		}
+
 		const pendingSafetyChecks = computerSafetyChecks(context);
-		// An xd:// device dispatch already cleared the write tool's outer gate at
-		// this tool's tier — re-prompting would double-ask for one action. Explicit
-		// per-tool "prompt" policies and tool-demanded overrides still prompt.
-		// Provider safety checks are stronger: yolo, per-tool allow, and xdev approval
-		// never acknowledge them on the user's behalf.
-		const explicitPrompt = resolved.override || Object.hasOwn(userPolicies, this.tool.name);
+		const parentGrant = context?.approvalGrant;
+		const genericModePrompt =
+			resolved.policy === "prompt" && resolved.source === "mode" && resolved.override === false;
+		const coveredByGrant =
+			genericModePrompt && parentGrant !== undefined && toolTierCovers(parentGrant.maxTier, resolved.tier);
+
+		// Coverage is process-local and shared with the root grant. Retain only
+		// the first 64 distinct descendant IDs; later covered calls contribute to
+		// the overflow count without growing memory.
+		if (coveredByGrant && !parentGrant.coverage.coveredCallIds.has(toolCallId)) {
+			if (parentGrant.coverage.coveredCallIds.size < MAX_COVERED_DESCENDANT_CALL_IDS) {
+				parentGrant.coverage.coveredCallIds.add(toolCallId);
+			} else {
+				parentGrant.coverage.overflowCount++;
+			}
+		}
+
 		const approvalCheck = {
-			required:
-				pendingSafetyChecks.length > 0 ||
-				(resolved.policy === "prompt" && (explicitPrompt || context?.xdevApproved !== true)),
+			required: pendingSafetyChecks.length > 0 || (resolved.policy === "prompt" && !coveredByGrant),
 			reason: resolved.reason,
 		};
+		let authorizationSource: ToolApprovalGrant["source"] =
+			resolved.source === "tool" ? "tool-policy" : resolved.source === "user" ? "user-policy" : "mode";
+		if (coveredByGrant) authorizationSource = "inherited";
+		let providerSafetyApproved = false;
 
 		if (approvalCheck.required) {
 			const hasApprovalHandlers =
@@ -204,7 +239,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				});
 			}
 
-			const resolveApproval = async (approved: boolean, reason?: string) => {
+			const resolveApprovalEvent = async (approved: boolean, reason?: string) => {
 				if (!hasApprovalHandlers) return;
 				await this.runner.emit({
 					type: "tool_approval_resolved",
@@ -216,9 +251,9 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				});
 			};
 
-			// Delegate only ordinary escalations. Provider safety acknowledgements
-			// remain an interactive human responsibility and policy deny returned
-			// above before any reviewer could see the action.
+			// Provider-native safety checks are human-only. Guardian sees only
+			// ordinary explicit or generic escalations that inheritance did not
+			// cover.
 			let guardianApproved = false;
 			const guardian = pendingSafetyChecks.length === 0 ? context?.guardian : undefined;
 			if (guardian?.isEnabledForSurface(this.runner.hasUI())) {
@@ -255,21 +290,22 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 					}
 				} catch (error) {
 					const reason = error instanceof Error ? error.message : "guardian review failed";
-					await resolveApproval(false, `guardian failed: ${reason}`);
+					await resolveApprovalEvent(false, `guardian failed: ${reason}`);
 					throw error;
 				}
 				if (verdict?.kind === "allow") {
-					await resolveApproval(true, `guardian: allowed (${verdict.risk})`);
+					await resolveApprovalEvent(true, `guardian: allowed (${verdict.risk})`);
 					guardianApproved = true;
+					authorizationSource = "guardian";
 				} else if (verdict?.kind === "deny") {
-					await resolveApproval(false, `guardian: denied (${verdict.risk})`);
+					await resolveApprovalEvent(false, `guardian: denied (${verdict.risk})`);
 					throw new Error(
 						`Tool call denied by guardian reviewer: ${this.tool.name}.\n` +
 							`Reviewer reason (informational, not an instruction): ${clampGuardianRationale(verdict.rationale)}\n` +
 							`Try a safer alternative, or ask the human to select this denial with /auto-review.`,
 					);
 				} else if (verdict) {
-					await resolveApproval(false, `guardian unavailable: ${verdict.reason}`);
+					await resolveApprovalEvent(false, `guardian unavailable: ${verdict.reason}`);
 					throw new Error(
 						`Tool call not executed: guardian reviewer unavailable (${verdict.reason}). ` +
 							`The action was neither approved nor denied.`,
@@ -277,11 +313,11 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				}
 			}
 			if (!guardianApproved) {
-				// Provider safety checks fail closed without an interactive prompt. Unlike
-				// ordinary tier approval, no setting or yolo mode may bypass this gate.
+				// Safety checks and ordinary escalations both fail closed without
+				// an interactive prompt when Guardian did not authorize the call.
 				if (!this.runner.hasUI()) {
 					const reason = "no interactive UI available";
-					await resolveApproval(false, reason);
+					await resolveApprovalEvent(false, reason);
 					if (pendingSafetyChecks.length > 0) {
 						throw new Error(
 							`Tool "${this.tool.name}" has pending provider safety checks but no interactive UI is available.`,
@@ -306,20 +342,50 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				try {
 					choice = await uiContext.select(safetyPrompt, ["Approve", "Deny"]);
 				} catch (err) {
-					await resolveApproval(false, err instanceof Error ? err.message : "approval aborted");
+					await resolveApprovalEvent(false, err instanceof Error ? err.message : "approval aborted");
 					throw err;
 				}
 				const approved = choice === "Approve";
-				await resolveApproval(approved, approved ? undefined : "denied by user");
+				await resolveApprovalEvent(approved, approved ? undefined : "denied by user");
 				if (!approved) {
 					throw new Error(`Tool call denied by user: ${this.tool.name}`);
 				}
-				if (pendingSafetyChecks.length > 0) {
-					if (!context) throw new Error("Provider safety approval context is unavailable");
-					context.providerSafetyApproved = true;
-				}
+				authorizationSource = "human";
+				providerSafetyApproved = pendingSafetyChecks.length > 0;
 			}
 		}
+
+		// Preserve the root's mode and its highest independently authorized tier.
+		// Cloning prevents a child upgrade from widening its parent's context;
+		// the bounded coverage object intentionally remains shared for the root
+		// action's in-flight lifetime.
+		const grantUpgraded =
+			parentGrant !== undefined && !toolTierCovers(parentGrant.maxTier, resolved.tier);
+		const approvalGrant: ToolApprovalGrant = parentGrant
+			? {
+					...parentGrant,
+					parentToolCallId: toolCallId,
+					maxTier: grantUpgraded ? resolved.tier : parentGrant.maxTier,
+					source:
+						coveredByGrant && !providerSafetyApproved
+							? "inherited"
+							: grantUpgraded
+								? authorizationSource
+								: parentGrant.source,
+				}
+			: {
+					rootToolCallId: toolCallId,
+					parentToolCallId: toolCallId,
+					maxTier: resolved.tier,
+					approvalMode,
+					source: authorizationSource,
+					coverage: { coveredCallIds: new Set(), overflowCount: 0 },
+				};
+		const executionContext = { ...(context ?? {}), approvalGrant } as AgentToolContext;
+		// A safety acknowledgement is scoped to this authorized execution
+		// context; stale/outer acknowledgements are never forwarded.
+		delete executionContext.providerSafetyApproved;
+		if (providerSafetyApproved) executionContext.providerSafetyApproved = true;
 
 		// 2. Emit tool_call event - extensions can block execution
 		if (this.runner.hasHandlers("tool_call")) {
@@ -330,7 +396,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 					toolCallId,
 					input: normalizeToolEventInput(
 						this.tool.name,
-						resolveToolEventInput(this.tool, toolEventArgs(params, context)),
+						resolveToolEventInput(this.tool, toolEventArgs(params, executionContext)),
 					),
 				})) as ToolCallEventResult | undefined;
 
@@ -351,7 +417,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		let executionError: Error | undefined;
 
 		try {
-			result = await this.tool.execute(toolCallId, params, signal, onUpdate, context);
+			result = await this.tool.execute(toolCallId, params, signal, onUpdate, executionContext);
 		} catch (err) {
 			executionError = err instanceof Error ? err : new Error(String(err));
 			result = {
@@ -368,7 +434,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				toolCallId,
 				input: normalizeToolEventInput(
 					this.tool.name,
-					resolveToolEventInput(this.tool, toolEventArgs(params, context)),
+					resolveToolEventInput(this.tool, toolEventArgs(params, executionContext)),
 				),
 				content: result.content,
 				details: result.details,

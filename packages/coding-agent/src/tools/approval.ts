@@ -94,8 +94,9 @@ export function resolveToolTier(tool: ApprovalSubject, args: unknown): ToolTier 
 	return getToolDecision(tool, args).tier;
 }
 
-function modeApprovesTier(mode: ApprovalMode, tier: ToolTier): boolean {
-	return TIER_RANK[tier] <= TIER_RANK[APPROVAL_MODE_MAX_TIER[mode]];
+/** Return whether an authorized tier covers a requested same-or-lower tier. */
+export function toolTierCovers(grantTier: ToolTier, requestedTier: ToolTier): boolean {
+	return TIER_RANK[requestedTier] <= TIER_RANK[grantTier];
 }
 
 /**
@@ -173,7 +174,7 @@ export function resolveApproval(
 		return { policy: userPolicy, tier: decision.tier, override: false, source: "user" };
 	}
 
-	if (modeApprovesTier(mode, decision.tier)) {
+	if (toolTierCovers(APPROVAL_MODE_MAX_TIER[mode], decision.tier)) {
 		return { policy: "allow", tier: decision.tier, override: false, source: "mode" };
 	}
 
