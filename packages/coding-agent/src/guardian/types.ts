@@ -8,6 +8,7 @@
  * (`src/prompts/guardian/policy_template.md:13-30,48-58`, Codex
  * `guardian/mod.rs:61-68`). A three-level risk scale would not round-trip it.
  */
+import type { AgentTool } from "@oh-my-pi/pi-agent-core";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import { type } from "arktype";
 import type { ModelRegistry } from "../config/model-registry";
@@ -94,6 +95,12 @@ export interface GuardianGateDeps {
 	 * obfuscator.
 	 */
 	obfuscator?: SecretObfuscator;
+	/** Request-scoped, policy-filtered local inspection capabilities. */
+	createReviewerCapabilities: (
+		model: Model<Api>,
+		request: GuardianReviewRequest,
+	) => Promise<{ tools: AgentTool[]; toolNames: string[]; capabilityText: string }>;
+	getAdditionalDirectories: () => readonly string[];
 	abortSession: (reason: string) => void;
 	appendDisplayOnlyMessage: (customType: string, content: string, details: Record<string, unknown>) => void;
 	isSubagent: boolean;
@@ -176,6 +183,14 @@ export interface GuardianBreakerAudit {
 	windowSize: number;
 }
 
+/** Durable bounded coverage of nested calls under one authorized root action. */
+export interface GuardianApprovalCoverageAudit {
+	rootToolCallId: string;
+	coveredCallIds: string[];
+	coveredCallCount: number;
+	overflowCount: number;
+}
+
 /**
  * Every guardian-authored session entry shares this prefix. The reviewer's own
  * transcript builder drops `guardian-*` custom messages so a review never reads
@@ -185,6 +200,9 @@ export const GUARDIAN_CUSTOM_TYPE_PREFIX = "guardian-";
 
 /** Durable per-review audit record. Not rendered, not in LLM context. */
 export const GUARDIAN_VERDICT_ENTRY_TYPE = "guardian-verdict";
+
+/** Post-execution nested-call coverage record. Not rendered or model context. */
+export const GUARDIAN_APPROVAL_COVERAGE_ENTRY_TYPE = "guardian-approval-coverage";
 
 /** Durable record of a tripped denial breaker. */
 export const GUARDIAN_BREAKER_ENTRY_TYPE = "guardian-breaker";

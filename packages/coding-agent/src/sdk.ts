@@ -96,6 +96,7 @@ import {
 } from "./extensibility/skills";
 import { type FileSlashCommand, loadSlashCommands as loadSlashCommandsInternal } from "./extensibility/slash-commands";
 import { GuardianGate } from "./guardian/gate";
+import { createGuardianReviewerToolset } from "./guardian/reviewer-tools";
 import type { HindsightSessionState } from "./hindsight/state";
 import { LocalProtocolHandler, type LocalProtocolOptions } from "./internal-urls";
 import { LSP_STARTUP_EVENT_CHANNEL, type LspStartupEvent } from "./lsp/startup-events";
@@ -2529,6 +2530,20 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			// `AgentSession.model` exposes.
 			getPrimaryModel: () => agent.state.model,
 			obfuscator,
+			createReviewerCapabilities: async (reviewerModel, request) => {
+				const toolset = await createGuardianReviewerToolset({
+					toolSession,
+					model: reviewerModel,
+					request,
+					obfuscator,
+				});
+				return {
+					tools: toolset.tools,
+					toolNames: toolset.toolNames,
+					capabilityText: toolset.capabilityText,
+				};
+			},
+			getAdditionalDirectories: () => sessionManager.getAdditionalDirectories(),
 			abortSession: reason => {
 				void session.abort({ reason });
 			},

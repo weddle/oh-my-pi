@@ -5,6 +5,7 @@ import * as path from "node:path";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import { removeSyncWithRetries } from "@oh-my-pi/pi-utils";
 import { Settings } from "../../src/config/settings";
+import { GUARDIAN_MAX_INSPECTION_CALLS } from "../../src/guardian/review-session";
 import {
 	createGuardianReviewerToolset,
 	GUARDIAN_IMAGE_REMOVED_NOTICE,
@@ -13,7 +14,6 @@ import {
 	renderGuardianReviewerCapabilityBlock,
 	sanitizeGuardianReviewerResult,
 } from "../../src/guardian/reviewer-tools";
-import { GUARDIAN_MAX_INSPECTION_CALLS } from "../../src/guardian/review-session";
 import type { GuardianReviewRequest } from "../../src/guardian/types";
 import type { SecretObfuscator } from "../../src/secrets/obfuscator";
 import type { ToolSession } from "../../src/tools";
@@ -103,9 +103,7 @@ describe("guardian reviewer capability factory", () => {
 		expect(toolset.tools.map(tool => tool.name)).toEqual(toolset.toolNames);
 		expect(toolset.deniedToolNames).toEqual([]);
 		// Agreement is structural: text is generated from the installed tool objects.
-		expect(toolset.capabilityText).toBe(
-			renderGuardianReviewerCapabilityBlock(toolset.tools.map(tool => tool.name)),
-		);
+		expect(toolset.capabilityText).toBe(renderGuardianReviewerCapabilityBlock(toolset.tools.map(tool => tool.name)));
 		expect(toolset.capabilityText).toContain("read, grep, glob");
 		expect(toolset.capabilityText).toContain("`guardian_verdict` exactly once");
 		// No mutating or ambient capability leaks into the set.

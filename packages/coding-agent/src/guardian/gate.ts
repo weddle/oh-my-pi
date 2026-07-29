@@ -1,40 +1,24 @@
 /**
- * The guardian gate: one schema-validated model call that decides whether an
- * already-escalated action runs, plus the durable record of that decision.
- *
- * There is no reviewer `Agent`, `ToolSession`, provider conversation, registry
- * identity, or reviewer toolset. A one-shot reviewer needs none of them — the
- * in-tree structured-output precedent (`completeSimple` + an ArkType tool +
- * `extractToolCall` + `validateToolCall`, `src/commit/analysis/summary.ts:55-93`)
- * is the whole mechanism.
- *
- * Failure posture is Codex's, made loud: a runtime failure blocks that one
- * action and leaves the breaker alone, real denials trip the breaker at Codex's
- * constants, and every decision — allow, deny, or unavailable — lands in the
- * session log.
- *
- * v1 has no production caller. Step 3 wires the wrapper.
+ * Guardian approval gate: reviewer resolution, appeals, durable audit, visible
+ * decisions, and denial breakers around one session-scoped reviewer runtime.
  */
-import type { Api, AssistantMessage, Model } from "@oh-my-pi/pi-ai";
-import { completeSimple, Effort, validateToolCall } from "@oh-my-pi/pi-ai";
-import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
-import { isRecord, logger, toError } from "@oh-my-pi/pi-utils";
-import { extractToolCall } from "../commit/utils";
+import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { getModelMatchPreferences, resolveModelRoleValue } from "../config/model-resolver";
 import type { CustomEntry } from "../session/session-entries";
 import type { ApprovalMode } from "../tools/approval";
-import { renderGuardianSystemPrompt } from "./policy";
-import { buildGuardianUserPrompt, type GuardianAppealContext, summarizeGuardianAction } from "./prompt";
-import { buildGuardianTranscript } from "./transcript";
+import type { ToolApprovalGrant } from "../tools/context";
+import type { GuardianAppealContext } from "./prompt";
+import { summarizeGuardianAction } from "./prompt";
+import { type GuardianManagerReviewResult, GuardianReviewSessionManager } from "./review-session";
 import {
+	GUARDIAN_APPROVAL_COVERAGE_ENTRY_TYPE,
 	GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE,
 	GUARDIAN_BREAKER_ENTRY_TYPE,
 	GUARDIAN_BREAKER_REASON_PREFIX,
 	GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE,
 	GUARDIAN_VERDICT_ENTRY_TYPE,
-	GUARDIAN_VERDICT_TOOL_DESCRIPTION,
-	GUARDIAN_VERDICT_TOOL_NAME,
-	GuardianVerdictSchema,
+	type GuardianApprovalCoverageAudit,
 	type GuardianBreakerAudit,
 	type GuardianDeniedAction,
 	type GuardianGateDeps,
@@ -50,20 +34,9 @@ import {
 
 /**
  * Codex's `codex-auto-review`, the model its guardian policy was tuned against.
- * Hidden from omp discovery until the catalog allowlists it (Step 1).
+ * Hidden from omp discovery until the catalog allowlists it.
  */
 export const GUARDIAN_DEFAULT_MODEL = "openai-codex/codex-auto-review";
-
-/**
- * Wall clock for a whole review, both verdict attempts included. Tighter than
- * Codex's 90s (`guardian/mod.rs:46`) because omp's reviewer has no tools and
- * therefore no investigation round trips to pay for; a human waiting on an
- * approval prompt should not wait longer than this for a model to stand in.
- */
-export const GUARDIAN_REVIEW_TIMEOUT_MS = 60_000;
-
-/** One retry for a missing or malformed verdict — never for a provider failure. */
-export const GUARDIAN_MAX_VERDICT_ATTEMPTS = 2;
 
 /** Consecutive real denials that interrupt the run (`guardian/mod.rs:48`). */
 export const GUARDIAN_BREAKER_LIMIT = 3;
@@ -76,22 +49,11 @@ export const GUARDIAN_BREAKER_WINDOW_LIMIT = 10;
 
 /** Rationale budget for text handed to the primary agent or the UI. */
 export const GUARDIAN_RATIONALE_MAX_CHARS = 300;
-
-/** Output cap for a verdict: four short fields and one sentence of rationale. */
-export const GUARDIAN_MAX_OUTPUT_TOKENS = 700;
-
 /** Default page size for the denial picker. */
 export const GUARDIAN_RECENT_DENIAL_LIMIT = 10;
 
 /** Argument JSON kept in audit, before masking. */
 const GUARDIAN_ARGS_PREVIEW_MAX_CHARS = 2_000;
-
-export const GuardianVerdictTool = {
-	name: GUARDIAN_VERDICT_TOOL_NAME,
-	description: GUARDIAN_VERDICT_TOOL_DESCRIPTION,
-	parameters: GuardianVerdictSchema,
-};
-
 const GUARDIAN_RISKS: Record<string, true> = { low: true, medium: true, high: true, critical: true };
 const GUARDIAN_USER_AUTHORIZATIONS: Record<string, true> = { unknown: true, low: true, medium: true, high: true };
 
@@ -187,6 +149,7 @@ interface GuardianAuditDraft {
 
 export class GuardianGate {
 	readonly #deps: GuardianGateDeps;
+	readonly #reviewManager: GuardianReviewSessionManager;
 
 	/** Real denials since the last allow, non-denial, or reset. */
 	#consecutiveDenials = 0;
@@ -211,6 +174,14 @@ export class GuardianGate {
 
 	constructor(deps: GuardianGateDeps) {
 		this.#deps = deps;
+		this.#reviewManager = new GuardianReviewSessionManager({
+			sessionManager: deps.sessionManager,
+			obfuscator: deps.obfuscator,
+			isSubagent: deps.isSubagent,
+			getApiKey: (model, providerSessionId) => deps.modelRegistry.getApiKey(model, providerSessionId),
+			createReviewerCapabilities: deps.createReviewerCapabilities,
+			getAdditionalDirectories: deps.getAdditionalDirectories,
+		});
 	}
 	/**
 	 * Whether this surface delegates ordinary approval escalations right now.
@@ -293,12 +264,7 @@ export class GuardianGate {
 	async review(req: GuardianReviewRequest): Promise<GuardianOutcome> {
 		const reviewId = crypto.randomUUID();
 		const startedMs = Date.now();
-		const { modelRegistry, obfuscator, sessionManager } = this.#deps;
-		const sessionId = sessionManager.getSessionId();
-
-		// Tool arguments reach wrappers after deobfuscation, so this side request
-		// must mask its own payload — but only when the session actually has an
-		// obfuscator; an empty one is not manufactured here.
+		const { obfuscator } = this.#deps;
 		const mask = (text: string): string => obfuscator?.obfuscate(text) ?? text;
 		const actionHash = guardianActionHash(req.toolName, req.resolvedArgs, req.approvalMode);
 		const draft: GuardianAuditDraft = {
@@ -312,152 +278,98 @@ export class GuardianGate {
 			actionHash,
 			isSubagent: this.#deps.isSubagent,
 		};
-
-		// 1. Resolve per call, so a mid-session role change takes effect at once.
 		const reviewer = this.#resolveReviewer();
-		const unavailable = (reason: string, attempts: number, transcriptTruncated = false, transcriptDegraded = false) =>
+		const unavailable = (
+			reason: string,
+			details: Partial<
+				Pick<
+					GuardianVerdictAudit,
+					| "attempts"
+					| "durationMs"
+					| "transcriptTruncated"
+					| "transcriptDegraded"
+					| "appealConsumed"
+					| "reviewSessionKind"
+					| "transcriptMode"
+					| "actionTruncated"
+					| "inspectionCalls"
+					| "reviewAttempts"
+					| "inspectionTrace"
+				>
+			> = {},
+		): GuardianOutcome =>
 			this.#finalize(
 				{
 					...draft,
 					outcome: "unavailable",
-					unavailableReason: reason,
+					unavailableReason: mask(reason),
 					model: reviewer.selector,
 					degradedModel: false,
-					durationMs: Date.now() - startedMs,
-					transcriptTruncated,
-					transcriptDegraded,
-					attempts,
-					appealConsumed: false,
+					durationMs: details.durationMs ?? Date.now() - startedMs,
+					transcriptTruncated: details.transcriptTruncated ?? false,
+					transcriptDegraded: details.transcriptDegraded ?? false,
+					attempts: details.attempts ?? 0,
+					appealConsumed: details.appealConsumed ?? false,
+					reviewSessionKind: details.reviewSessionKind,
+					transcriptMode: details.transcriptMode,
+					actionTruncated: details.actionTruncated,
+					inspectionCalls: details.inspectionCalls,
+					reviewAttempts: details.reviewAttempts,
+					inspectionTrace: details.inspectionTrace,
+					isSubagent: draft.isSubagent,
 				},
-				{ kind: "unavailable", reason, reviewId },
+				{ kind: "unavailable", reason: mask(reason), reviewId },
 			);
 
 		const model = reviewer.model;
-		if (!model) {
-			// An explicit `modelRoles.guardian` that resolves to nothing is never
-			// silently replaced by the default or the primary: the user named a
-			// reviewer, and substituting another one is exactly the silent
-			// substitution this feature exists to avoid.
-			return unavailable("no-model", 0);
-		}
+		if (!model) return unavailable("no-model");
 
-		// One deadline covers both attempts; `completeSimple` supplies no total
-		// wall clock of its own. `AbortSignal.any` is only reachable with a
-		// defined caller signal.
-		const deadlineSignal = AbortSignal.timeout(GUARDIAN_REVIEW_TIMEOUT_MS);
-		const signal = req.signal ? AbortSignal.any([req.signal, deadlineSignal]) : deadlineSignal;
-
-		let apiKey: string | undefined;
-		try {
-			apiKey = await modelRegistry.getApiKey(model, sessionId, { signal });
-		} catch (error) {
-			const aborted = abortReason(req.signal, deadlineSignal);
-			return unavailable(aborted ?? `no-api-key: ${toError(error).message}`, 0);
-		}
-		if (!apiKey) return unavailable(abortReason(req.signal, deadlineSignal) ?? "no-api-key", 0);
-
-		// 2. Build and mask. The appeal is matched and consumed here, before the
-		// model call, so a timeout cannot silently keep it pending.
-		const transcript = buildGuardianTranscript(sessionManager);
+		// Consume a matching appeal before review starts: timeout/cancellation must
+		// never leave one-use authorization armed for a later action.
 		const appeal = this.#consumeAppeal(actionHash);
-		const userPrompt = mask(
-			buildGuardianUserPrompt({
-				sessionId,
-				isSubagent: this.#deps.isSubagent,
-				transcript,
-				toolName: req.toolName,
-				resolvedArgs: req.resolvedArgs,
-				escalationReason: req.escalationReason,
-				approvalMode: req.approvalMode,
-				actionHash,
-				appeal,
-			}),
-		);
-		const systemPrompt = renderGuardianSystemPrompt();
-		// Codex prefers low effort when the reviewer supports it, else the model's
-		// own default (`review.rs:741-747`); an unsupported effort would be
-		// rejected downstream, so `undefined` means "whatever the model does".
-		const reasoning = getSupportedEfforts(model).includes(Effort.Low) ? Effort.Low : undefined;
-
-		// 3-4. Complete and validate. Only a missing or invalid verdict retries.
-		let attempts = 0;
-		let failureReason = "malformed";
-		while (attempts < GUARDIAN_MAX_VERDICT_ATTEMPTS) {
-			attempts++;
-			let message: AssistantMessage;
-			try {
-				message = await completeSimple(
-					model,
-					{
-						systemPrompt: [systemPrompt],
-						messages: [{ role: "user", content: userPrompt, timestamp: Date.now() }],
-						tools: [GuardianVerdictTool],
-					},
-					{
-						apiKey,
-						maxTokens: GUARDIAN_MAX_OUTPUT_TOKENS,
-						reasoning,
-						toolChoice: { type: "function", name: GUARDIAN_VERDICT_TOOL_NAME },
-						promptCacheKey: `guardian:${sessionId}`,
-						signal,
-					},
-				);
-			} catch (error) {
-				failureReason = abortReason(req.signal, deadlineSignal) ?? `provider-error: ${toError(error).message}`;
-				break;
-			}
-			if (message.stopReason === "aborted") {
-				failureReason = abortReason(req.signal, deadlineSignal) ?? "aborted";
-				break;
-			}
-			if (message.stopReason === "error") {
-				failureReason = `provider-error: ${message.errorMessage ?? "unknown provider error"}`;
-				break;
-			}
-			const verdict = parseGuardianVerdict(message);
-			if (!verdict) {
-				failureReason = "malformed";
-				continue;
-			}
-			return this.#finalize(
-				{
-					...draft,
-					outcome: verdict.outcome,
-					risk: verdict.risk_level,
-					userAuthorization: verdict.user_authorization,
-					rationale: verdict.rationale,
-					model: reviewer.selector,
-					degradedModel: false,
-					durationMs: Date.now() - startedMs,
-					transcriptTruncated: transcript.truncated,
-					transcriptDegraded: transcript.degraded,
-					attempts,
-					appealConsumed: appeal !== undefined,
-				},
-				{
-					kind: verdict.outcome,
-					risk: verdict.risk_level,
-					userAuthorization: verdict.user_authorization,
-					rationale: clampGuardianRationale(verdict.rationale),
-					reviewId,
-				},
-			);
+		let result: GuardianManagerReviewResult;
+		try {
+			result = await this.#reviewManager.review({ request: req, model, actionHash, appeal });
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			return unavailable(`reviewer-error: ${reason}`, { appealConsumed: appeal !== undefined });
 		}
-
+		const auditDetails = {
+			model: reviewer.selector,
+			degradedModel: false,
+			durationMs: result.stats.durationMs,
+			transcriptTruncated: result.transcriptTruncated,
+			transcriptDegraded: result.transcriptDegraded,
+			attempts: result.stats.providerTurns,
+			appealConsumed: appeal !== undefined,
+			reviewSessionKind: result.reviewSessionKind,
+			transcriptMode: result.transcriptMode,
+			actionTruncated: result.actionTruncated,
+			inspectionCalls: result.stats.inspectionCalls,
+			reviewAttempts: result.stats.reviewAttempts,
+			inspectionTrace: result.stats.inspectionTrace,
+		};
+		const verdict = result.verdict;
+		if (!verdict) {
+			return unavailable(result.failure?.reason ?? "reviewer-unavailable", auditDetails);
+		}
+		const rationale = mask(verdict.rationale);
 		return this.#finalize(
 			{
 				...draft,
-				outcome: "unavailable",
-				unavailableReason: failureReason,
-				model: reviewer.selector,
-				degradedModel: false,
-				durationMs: Date.now() - startedMs,
-				transcriptTruncated: transcript.truncated,
-				transcriptDegraded: transcript.degraded,
-				attempts,
-				appealConsumed: appeal !== undefined,
+				...auditDetails,
+				outcome: verdict.outcome,
+				risk: verdict.risk_level,
+				userAuthorization: verdict.user_authorization,
+				rationale,
 			},
-			{ kind: "unavailable", reason: failureReason, reviewId },
+			{
+				kind: verdict.outcome,
+				risk: verdict.risk_level,
+				userAuthorization: verdict.user_authorization,
+				rationale: clampGuardianRationale(rationale),
+				reviewId,
+			},
 		);
 	}
 
@@ -509,6 +421,20 @@ export class GuardianGate {
 		this.#recentReviews.length = 0;
 		this.#breakerTripped = false;
 		this.#pendingAppeal = undefined;
+		this.#reviewManager.reset();
+	}
+
+	/** Persist bounded nested-call coverage after an auto-approved root finishes. */
+	recordApprovalCoverage(grant: ToolApprovalGrant): void {
+		if (grant.source !== "guardian") return;
+		const coveredCallIds = [...grant.coverage.coveredCallIds];
+		const audit: GuardianApprovalCoverageAudit = {
+			rootToolCallId: grant.rootToolCallId,
+			coveredCallIds,
+			coveredCallCount: coveredCallIds.length + grant.coverage.overflowCount,
+			overflowCount: grant.coverage.overflowCount,
+		};
+		this.#deps.sessionManager.appendCustomEntry(GUARDIAN_APPROVAL_COVERAGE_ENTRY_TYPE, audit);
 	}
 
 	*#reachableDenials(): Generator<GuardianDeniedAction> {
@@ -621,30 +547,9 @@ export class GuardianGate {
 	}
 }
 
-/** `"cancelled"` for the caller's signal, `"timeout"` for the deadline, else undefined. */
-function abortReason(callerSignal: AbortSignal | undefined, deadlineSignal: AbortSignal): string | undefined {
-	if (callerSignal?.aborted) return "cancelled";
-	if (deadlineSignal.aborted) return "timeout";
-	return undefined;
-}
-
 function previewArgs(resolvedArgs: Record<string, unknown>): string {
 	const json = JSON.stringify(resolvedArgs);
 	return json.length > GUARDIAN_ARGS_PREVIEW_MAX_CHARS
 		? `${json.slice(0, GUARDIAN_ARGS_PREVIEW_MAX_CHARS - 1)}…`
 		: json;
-}
-
-function parseGuardianVerdict(message: AssistantMessage): (typeof GuardianVerdictSchema)["infer"] | undefined {
-	const toolCall = extractToolCall(message, GUARDIAN_VERDICT_TOOL_NAME);
-	if (!toolCall) return undefined;
-	try {
-		// `validateToolCall` has already checked the payload against the ArkType
-		// schema, so this narrows a runtime-validated value — the same contract
-		// `src/commit/analysis/summary.ts:88` relies on.
-		const validated = validateToolCall([GuardianVerdictTool], toolCall) as (typeof GuardianVerdictSchema)["infer"];
-		return validated;
-	} catch {
-		return undefined;
-	}
 }

@@ -51,16 +51,8 @@ import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { deobfuscateToolArguments, obfuscateProviderContext, type SecretObfuscator } from "../secrets/obfuscator";
 import type { ReadonlySessionManager } from "../session/session-manager";
 import { renderGuardianSystemPrompt } from "./policy";
-import {
-	buildGuardianUserPrompt,
-	formatGuardianPlannedAction,
-	type GuardianAppealContext,
-} from "./prompt";
-import {
-	buildGuardianTranscript,
-	type GuardianTranscriptCursor,
-	type GuardianTranscriptMode,
-} from "./transcript";
+import { buildGuardianUserPrompt, formatGuardianPlannedAction, type GuardianAppealContext } from "./prompt";
+import { buildGuardianTranscript, type GuardianTranscriptCursor, type GuardianTranscriptMode } from "./transcript";
 import {
 	GUARDIAN_VERDICT_ENTRY_TYPE,
 	GUARDIAN_VERDICT_TOOL_DESCRIPTION,
@@ -576,7 +568,7 @@ export class GuardianReviewSession {
 			this.#turnMaxTokens = undefined;
 		}
 		if (active.verdict) return { kind: "verdict", verdict: active.verdict, stats: this.#stats(active) };
-		if (active.stop === "provider-turns") {
+		if (active.providerTurns >= GUARDIAN_MAX_PROVIDER_TURNS) {
 			return { kind: "failed", failure: TURN_LIMIT_FAILURE, retryable: false };
 		}
 		// A second missing or malformed verdict fails closed inside the common

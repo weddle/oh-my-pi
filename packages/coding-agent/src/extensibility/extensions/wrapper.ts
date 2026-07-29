@@ -359,8 +359,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		// Cloning prevents a child upgrade from widening its parent's context;
 		// the bounded coverage object intentionally remains shared for the root
 		// action's in-flight lifetime.
-		const grantUpgraded =
-			parentGrant !== undefined && !toolTierCovers(parentGrant.maxTier, resolved.tier);
+		const grantUpgraded = parentGrant !== undefined && !toolTierCovers(parentGrant.maxTier, resolved.tier);
 		const approvalGrant: ToolApprovalGrant = parentGrant
 			? {
 					...parentGrant,
@@ -457,6 +456,9 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				// `coerceToolResult` in agent-loop), so replacement failure content reaches
 				// the model while the call remains an error — the original exception text is
 				// no longer forced through, which previously discarded the replacement.
+				if (approvalGrant.rootToolCallId === toolCallId) {
+					executionContext.guardian?.recordApprovalCoverage?.(approvalGrant);
+				}
 				return {
 					content: modifiedContent,
 					details: modifiedDetails,
@@ -464,6 +466,10 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 					...(effectiveError ? { isError: true } : {}),
 				};
 			}
+		}
+
+		if (approvalGrant.rootToolCallId === toolCallId) {
+			executionContext.guardian?.recordApprovalCoverage?.(approvalGrant);
 		}
 
 		// No extension modification

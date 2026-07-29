@@ -53,7 +53,6 @@ export const GUARDIAN_REVIEWER_INSPECTION_TOOL_NAMES = ["read", "grep", "glob"] 
 
 export type GuardianReviewerInspectionToolName = (typeof GUARDIAN_REVIEWER_INSPECTION_TOOL_NAMES)[number];
 
-
 /** Replaces every image block before evidence reaches the reviewer model. */
 export const GUARDIAN_IMAGE_REMOVED_NOTICE =
 	"[image removed: image evidence is not available to the guardian reviewer]";

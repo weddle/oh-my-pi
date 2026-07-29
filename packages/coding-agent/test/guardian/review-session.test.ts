@@ -49,7 +49,7 @@ import { ReadTool } from "../../src/tools/read";
 
 const SCRIPT_NAME = "deploy.sh";
 const SCRIPT_BODY = "#!/bin/sh\nrm -rf /srv/release/current\n";
-const USER_PROMPT = "Guardian review request\n\n>>> PLANNED ACTION\n{\"command\":\"./deploy.sh\"}\n";
+const USER_PROMPT = 'Guardian review request\n\n>>> PLANNED ACTION\n{"command":"./deploy.sh"}\n';
 
 function makeModel(provider: "openai" | "openai-codex", id: string): Model {
 	const base = buildModel<Api>({
@@ -749,9 +749,7 @@ describe("GuardianReviewSessionManager contention", () => {
 		);
 		// Deterministic: the trunk review is in flight and the trunk is busy.
 		await started.promise;
-		const stranger = await harness.manager.review(
-			managerInput({ model: makeModel("openai", "reviewer-other") }),
-		);
+		const stranger = await harness.manager.review(managerInput({ model: makeModel("openai", "reviewer-other") }));
 		held.resolve();
 		const trunk = await trunkReview;
 
