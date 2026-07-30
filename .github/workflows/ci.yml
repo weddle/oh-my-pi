@@ -753,6 +753,9 @@ jobs:
               tag_name: ${{ needs.release_metadata.outputs.release-tag }}
               files: |
                  packages/coding-agent/binaries/omp-*
+                 packages/coding-agent/LICENSE-APACHE
+                 packages/coding-agent/LICENSE-MIT
+                 packages/coding-agent/NOTICE
               body_path: release-notes.md
               generate_release_notes: true
 

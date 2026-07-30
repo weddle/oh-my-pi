@@ -1,3 +1,11 @@
+/*
+ * Source-guided adaptation of OpenAI Codex Guardian at commit 4d1f66b.
+ * Copyright 2025 OpenAI.
+ * Substantially modified and reimplemented in TypeScript for Oh My Pi.
+ * SPDX-License-Identifier: Apache-2.0
+ * See ../../NOTICE for provenance and the verbatim/adapted inventory.
+ */
+
 /**
  * The Guardian reviewer runtime: one isolated `Agent` that investigates a
  * pending action with read-only tools and terminates through exactly one

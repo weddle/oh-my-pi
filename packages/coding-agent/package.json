@@ -2,20 +2,21 @@
   "type": "module",
   "name": "@oh-my-pi/pi-coding-agent",
   "version": "17.2.1",
-  "description": "Coding agent CLI with read, bash, edit, write tools and session management",
-  "homepage": "https://omp.sh",
+  "description": "Oh My Pi coding agent with Guardian automatic approval review",
+  "homepage": "https://github.com/weddle/oh-my-pi#readme",
   "author": "Can Boluk",
   "contributors": [
-    "Mario Zechner"
+    "Mario Zechner",
+    "Ryan Weddle"
   ],
-  "license": "MIT",
+  "license": "MIT AND Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/can1357/oh-my-pi.git",
+    "url": "git+https://github.com/weddle/oh-my-pi.git",
     "directory": "packages/coding-agent"
   },
   "bugs": {
-    "url": "https://github.com/can1357/oh-my-pi/issues"
+    "url": "https://github.com/weddle/oh-my-pi/issues"
   },
   "keywords": [
     "coding-agent",
@@ -103,6 +104,9 @@
     "bun": ">=1.3.14"
   },
   "files": [
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "NOTICE",
     "src",
     "dist/cli.js",
     "dist/CHANGELOG-*.md",

@@ -1,0 +1,83 @@
+Oh My Pi coding-agent package
+
+This package combines code under the MIT License and the Apache License,
+Version 2.0. The applicable license follows the file-level notices and the
+inventory below. Copies of both licenses are distributed as LICENSE-MIT and
+LICENSE-APACHE.
+
+Oh My Pi and Pi
+---------------
+The Oh My Pi codebase is based on Pi and is distributed under the MIT License.
+
+Copyright (c) 2025 Mario Zechner
+Copyright (c) 2025-2026 Can Bölük
+
+OpenAI Codex Guardian
+---------------------
+The Guardian automatic approval reviewer is a source-guided adaptation of the
+open-source OpenAI Codex Guardian, pinned for this port at commit 4d1f66b:
+
+    https://github.com/openai/codex/tree/4d1f66b/codex-rs/core/src/guardian
+
+OpenAI Codex
+Copyright 2025 OpenAI
+
+The OpenAI-derived material and the substantially modified TypeScript Guardian
+adaptation are distributed under the Apache License, Version 2.0. They are not
+relicensed as MIT merely because they are combined with the MIT-licensed Oh My
+Pi codebase.
+
+Verbatim material
+-----------------
+The following text is copied verbatim from OpenAI Codex at commit 4d1f66b:
+
+1. src/prompts/guardian/policy.md
+   from codex-rs/core/src/guardian/policy.md
+2. src/prompts/guardian/policy_template.md
+   from codex-rs/core/src/guardian/policy_template.md
+3. GUARDIAN_FOLLOW_UP_REMINDER in src/guardian/review-session.ts
+   from codex-rs/core/src/context/guardian_followup_review_reminder.rs
+4. The empty-full, empty-delta, and omission strings in
+   src/guardian/transcript.ts
+   from codex-rs/core/src/guardian/prompt.rs
+
+The policy files remain byte-for-byte copies. Their adjacent NOTICE and LICENSE
+are retained so they remain attributable even when copied separately.
+
+Source-guided adaptations
+-------------------------
+The files in src/guardian that carry an Apache-2.0 SPDX header were substantially
+modified and reimplemented in TypeScript for Oh My Pi after direct study of the
+Codex Guardian source. The principal adapted behavior includes:
+
+- policy rendering and the terminal verdict schema;
+- prompt section ordering, action-last placement, bounded action rendering,
+  and exact-action appeal context;
+- semantic transcript entries, truncation budgets, first/latest user anchors,
+  newest-first selection, chronological rendering, and full/delta/resync
+  cursors;
+- the 90-second review deadline, bounded retries and work, terminal verdict
+  enforcement, warm reviewer reuse, contention forks, transcript deltas,
+  reviewer ledgers, deterministic re-prime, and epoch invalidation;
+- one-review-per-escalated-action routing, visible and durable verdicts,
+  fail-closed infrastructure errors, exact-action appeals, and denial-breaker
+  accounting; and
+- a read-only reviewer capability profile. Oh My Pi implements this last item
+  with its own root-bounded read/grep/glob wrappers because it does not yet have
+  Codex's OS sandbox or managed network proxy.
+
+Oh My Pi-specific integration
+------------------------------
+The approval wrapper, settings, session log, TUI, SDK, eval bridges, and
+subagent authorization propagation are integrations built against Oh My Pi's
+existing architecture. Those files remain under the MIT License unless they
+carry a different file-level notice. They do not copy Codex's Rust agent,
+session, sandbox, or network-proxy architecture.
+
+The detailed design record and source anchors are in:
+
+    docs/guardian-codex-parity-plan.md
+
+This fork is independent and is not endorsed by OpenAI, the OpenAI Codex team,
+Can Bölük, Mario Zechner, or the upstream Oh My Pi and Pi projects. Project and
+product names are used only to identify provenance and compatibility.
