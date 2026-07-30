@@ -37,9 +37,9 @@ or a warm, session-scoped reviewer `Agent` with bounded local inspection
 tools. Every automatic approval, reviewer selection, denial, and reviewer
 failure is visible and written to the session audit log.
 
-The initial Guardian work is based on upstream omp `v17.1.6`. The fork keeps
-the upstream `main` branch available separately; `feat/guardian-auto-review` is
-the Guardian integration and default branch.
+The Guardian line began on upstream omp `v17.1.6` and is verified through
+upstream omp `v17.2.1` (`4df68d604384`). The current implementation and default
+branch are `feat/guardian-codex-gap-closure`.
 
 This repository is not an official release of Oh My Pi or OpenAI Codex. The
 official omp packages and installers at [`omp.sh`](https://omp.sh) do **not**
@@ -47,19 +47,71 @@ include this fork's Guardian changes.
 
 ## Guardian's Codex provenance
 
-Guardian is a parity-oriented port modeled directly on the open-source
+Guardian is a source-guided port of the open-source
 [OpenAI Codex Guardian](https://github.com/openai/codex/tree/4d1f66b/codex-rs/core/src/guardian),
-specifically Codex's `ApprovalsReviewer::AutoReview` behavior. Codex supplied
-the behavioral reference: one reviewer decision per escalated action, visible
-automatic approvals, exact-action human appeals, fail-closed reviewer errors,
-and denial breakers.
+specifically Codex's `ApprovalsReviewer::AutoReview` behavior. It is not a
+clean-room reimplementation and does not claim the Guardian design as original
+work. Codex supplied the behavioral and source reference: one reviewer decision
+per escalated action, visible automatic approvals, exact-action human appeals,
+fail-closed reviewer errors, denial breakers, bounded review work, and reusable
+reviewer context.
 
-The Codex Guardian policy and policy template are carried byte-for-byte with
-their original Apache-2.0 attribution under
-[`packages/coding-agent/src/prompts/guardian/`](packages/coding-agent/src/prompts/guardian/).
-The omp integration itself is implemented against omp's existing approval
-wrapper, session log, settings, TUI, SDK, and subagent runtime rather than
-copying Codex's agent architecture.
+The following material is carried **verbatim** from Codex at `4d1f66b`:
+
+- the complete Guardian policy and policy template under
+  [`src/prompts/guardian/`](packages/coding-agent/src/prompts/guardian/);
+- the warm-reviewer follow-up reminder in `src/guardian/review-session.ts`; and
+- the empty-full, empty-delta, and omission strings in
+  `src/guardian/transcript.ts`.
+
+The TypeScript files with Apache-2.0 headers under `src/guardian/` are
+**source-guided adaptations**, substantially modified for omp. They follow
+Codex's prompt ordering, transcript budgets and selection, review deadline and
+retry posture, warm reviewer/delta/fork lifecycle, verdict contract, appeals,
+auditing, and denial accounting. Omp's root-bounded inspection wrappers are an
+original, narrower substitute for Codex's OS-sandboxed read profile.
+
+The surrounding approval wrapper, settings, session log, TUI, SDK, eval
+bridges, and subagent propagation are implemented against omp's existing
+architecture rather than copying Codex's Rust agent, session, sandbox, or
+network-proxy architecture. The formal file-by-file inventory and modification
+notice are in
+[`packages/coding-agent/NOTICE`](packages/coding-agent/NOTICE).
+Installed builds embed the complete notice and both license texts; run
+`omp licenses` (or `omp license`) to print them, including from a standalone
+release binary.
+
+### Upstream Guardian credit
+
+The public Codex history behind the implementation studied for this port
+credits:
+
+- [Charley Cunningham](https://github.com/charley-oai) for the foundational
+  Guardian flow ([#13692](https://github.com/openai/codex/pull/13692)) and
+  Smart Approvals integration
+  ([#13860](https://github.com/openai/codex/pull/13860));
+- [Won Park](https://github.com/won-openai) for the Auto-Review naming,
+  serialization, exact-action appeal work, and rolling-window denial breaker
+  ([#18021](https://github.com/openai/codex/pull/18021),
+  [#18504](https://github.com/openai/codex/pull/18504),
+  [#19056](https://github.com/openai/codex/pull/19056),
+  [#19058](https://github.com/openai/codex/pull/19058),
+  [#22110](https://github.com/openai/codex/pull/22110));
+- [Dylan Hurd](https://github.com/dylan-hurd-oai) for the initial
+  denial short-circuit
+  ([#18890](https://github.com/openai/codex/pull/18890));
+- [Jeff Harris](https://github.com/jeffsharris) for the
+  `codex-auto-review` model route
+  ([#18169](https://github.com/openai/codex/pull/18169));
+- [Ollie Mason](https://github.com/olliem-oai) for the reviewer policy-template
+  update copied by this fork
+  ([#31480](https://github.com/openai/codex/pull/31480)); and
+- [Celia Chen](https://github.com/celia-oai) for provider-specific reviewer
+  model routing ([#22258](https://github.com/openai/codex/pull/22258)).
+
+OpenAI and the Codex contributors retain credit for the original Guardian
+design and source. This independent fork is not endorsed by OpenAI or the
+upstream omp/Pi maintainers.
 
 ## How Guardian works
 
@@ -845,7 +897,12 @@ source attribution, and focused verification described above.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+This repository is primarily MIT-licensed. The source-guided Guardian
+adaptation and verbatim Codex material are distributed under Apache-2.0; the
+`@oh-my-pi/pi-coding-agent` package therefore declares
+`MIT AND Apache-2.0`. See the repository [NOTICE](NOTICE), the package
+[NOTICE](packages/coding-agent/NOTICE), [MIT license](LICENSE), and
+[Apache-2.0 license](packages/coding-agent/LICENSE-APACHE).
 
 © 2025 Mario Zechner  
 © 2025-2026 Can Bölük
@@ -858,3 +915,5 @@ _Guardian fork: model-reviewed approvals for terminals that stay open._
 - [Upstream Oh My Pi](https://github.com/can1357/oh-my-pi)
 - [OpenAI Codex Guardian reference](https://github.com/openai/codex/tree/4d1f66b/codex-rs/core/src/guardian)
 - [MIT license](LICENSE)
+- [Apache-2.0 Guardian license](packages/coding-agent/LICENSE-APACHE)
+- [Guardian attribution notice](packages/coding-agent/NOTICE)

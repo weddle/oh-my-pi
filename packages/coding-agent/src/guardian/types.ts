@@ -1,3 +1,11 @@
+/*
+ * Source-guided adaptation of OpenAI Codex Guardian at commit 4d1f66b.
+ * Copyright 2025 OpenAI.
+ * Substantially modified and reimplemented in TypeScript for Oh My Pi.
+ * SPDX-License-Identifier: Apache-2.0
+ * See ../../NOTICE for provenance and the verbatim/adapted inventory.
+ */
+
 /**
  * Shared vocabulary for the Guardian approval reviewer.
  * The guardian is a second approval axis: tool policy decides *when* an action

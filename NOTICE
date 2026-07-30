@@ -1,0 +1,27 @@
+Oh My Pi Guardian fork
+
+This repository is primarily distributed under the MIT License in LICENSE.
+The Guardian implementation in packages/coding-agent also contains verbatim
+and source-guided material from OpenAI Codex under the Apache License, Version
+2.0.
+
+OpenAI Codex
+Copyright 2025 OpenAI
+
+The complete Guardian provenance, verbatim-material inventory, modification
+notice, and applicable MIT and Apache-2.0 license texts are distributed in:
+
+    packages/coding-agent/NOTICE
+    packages/coding-agent/LICENSE-MIT
+    packages/coding-agent/LICENSE-APACHE
+
+The byte-identical Codex policy assets retain an additional adjacent notice and
+license in packages/coding-agent/src/prompts/guardian/ so attribution survives
+if those files are copied separately.
+
+This notice supplements, and does not replace, notices retained beside other
+vendored or generated components in this repository.
+
+This fork is independent and is not endorsed by OpenAI, the OpenAI Codex team,
+Can Bölük, Mario Zechner, or the upstream Oh My Pi and Pi projects. Names are
+used only to identify provenance and compatibility.

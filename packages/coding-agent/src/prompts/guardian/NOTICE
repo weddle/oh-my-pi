@@ -17,5 +17,7 @@ under the License are distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
 CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 
-No other content in this repository is derived from, or licensed under the
-terms of, the OpenAI Codex source referenced above.
+Additional verbatim text and source-guided Guardian adaptations elsewhere in
+this package are identified in ../../../NOTICE. This directory-level notice is
+kept beside the byte-identical policy assets so their provenance and license
+remain attached if they are copied separately.

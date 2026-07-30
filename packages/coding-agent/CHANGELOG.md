@@ -72,6 +72,8 @@
 
 - Replaced automatic primary-model fallback when a Guardian reviewer is missing. Interactive sessions now ask whether to use the exact current primary model as the session's reviewer or switch to Ask; headless sessions fail closed with `no-model`.
 - Reconciled the Guardian fork with upstream omp `v17.2.1`, preserving Guardian approval ordering, nested authorization grants, warm reviewer state, session controls, and fork-safe update behavior while adopting the current extension, session, tool-context, and TUI contracts.
+- Documented the Guardian module as a source-guided Apache-2.0 adaptation of OpenAI Codex, preserved the verbatim source inventory and upstream contributor credit, added package-level MIT/Apache license and attribution files, and embedded the complete texts behind `omp licenses` for standalone binaries.
+- Labeled the normal welcome box and animated startup splash as `omp guardian fork` so users can distinguish this build from official upstream omp at launch.
 
 - Disabled Guardian core self-update through `omp update`, including `--check` and `--force`, so the fork cannot be replaced by upstream npm, Homebrew, mise, or release binaries. Core updates are now source-managed, upstream startup checks default off, and `omp update -l` remains available for plugins.
 
