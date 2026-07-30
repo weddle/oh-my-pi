@@ -168,9 +168,17 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		onUpdate?: AgentToolUpdateCallback<TDetails, TParameters>,
 		context?: AgentToolContext,
 	): Promise<AgentToolResult<TDetails, TParameters>> {
-		// 1. Resolve approval policy before extension handlers. CLI
-		// `--auto-approve` / `--yolo` sets approval mode to yolo, while user
-		// `tools.approval.<tool>` policies remain authoritative in every mode.
+		// The agent loop emits `tool_call` at arg-prep time (session
+		// `beforeToolCall` wiring) so a handler revision lands before concurrency
+		// scheduling and `tool_execution_start`. Consume the marker
+		// unconditionally so it cannot go stale; emit here only for dispatches
+		// the loop never saw — nested xd:// device dispatches and direct
+		// (non-loop) execution such as Cursor exec handlers.
+		const loopEmittedToolCall = this.runner.consumeToolCallEmitted(toolCallId, this.tool.name);
+		// Resolve approval settings up front. A `deny` on the original input short-circuits before the
+		// runner is touched — an already-denied tool never emits `tool_call` — while the full gate below
+		// re-resolves against the (possibly revised) input so a handler cannot rewrite into a denied or
+		// newly prompt-gated command and have it run unapproved.
 		const cliAutoApprove = context?.autoApprove === true;
 		const settings: Settings | undefined = context?.settings;
 		const configuredMode = (settings?.get("tools.approvalMode") ?? "yolo") as ApprovalMode;
@@ -180,7 +188,60 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		// still resolve from current tool declarations and user policies.
 		const approvalMode = context?.approvalGrant?.approvalMode ?? liveApprovalMode;
 		const userPolicies = (settings?.get("tools.approval") ?? {}) as Record<string, unknown>;
-		const resolvedArgs = approvalArgs(params, context);
+		const initialApproval = resolveApproval(this.tool, approvalArgs(params, context), approvalMode, userPolicies);
+		if (initialApproval.policy === "deny") {
+			if (initialApproval.source === "tool") {
+				throw new Error(
+					`Tool "${this.tool.name}" is blocked by tool policy.${initialApproval.reason ? `\nReason: ${initialApproval.reason}` : ""}`,
+				);
+			}
+			throw new Error(
+				`Tool "${this.tool.name}" is blocked by user policy.\n` +
+					`To allow: remove "tools.approval.${this.tool.name}: deny" from config.`,
+			);
+		}
+
+		// 1. Emit tool_call event first - extensions can block execution or revise the input the tool
+		// runs with. Doing this BEFORE the approval gate means approval (below) resolves against the
+		// input that actually executes, closing the "approve one thing, run another" gap: the prompt
+		// text, policy resolution, and provider safety checks all see `effectiveParams`.
+		let effectiveParams = params;
+		if (!loopEmittedToolCall && this.runner.hasHandlers("tool_call")) {
+			try {
+				const callResult = (await this.runner.emitToolCall({
+					type: "tool_call",
+					toolName: this.tool.name,
+					toolCallId,
+					input: normalizeToolEventInput(
+						this.tool.name,
+						resolveToolEventInput(this.tool, toolEventArgs(params, context)),
+					),
+				})) as ToolCallEventResult | undefined;
+
+				if (callResult?.block) {
+					const reason = callResult.reason || "Tool execution was blocked by an extension";
+					throw new Error(reason);
+				}
+				// A non-blocking handler may replace the execution input. The returned object is the raw
+				// input passed to `execute` (handler-owned; not re-normalized). Skipped for `computer`
+				// tool calls, whose event input is a synthetic {actions,pendingSafetyChecks} view
+				// (see toolEventArgs) rather than the real execution params.
+				if (callResult?.input !== undefined && context?.toolCall?.providerMetadata?.type !== "computer") {
+					effectiveParams = callResult.input as typeof params;
+				}
+			} catch (err) {
+				if (err instanceof Error) {
+					throw err;
+				}
+				throw new Error(`Extension failed, blocking execution: ${String(err)}`);
+			}
+		}
+
+		// 2. Full approval gate against the (possibly revised) input that will actually run — resolves
+		// policy and prompts on `effectiveParams`, so the user approves exactly what executes. A revised
+		// input that newly resolves to `deny` is caught here even though the original passed the
+		// short-circuit above.
+		const resolvedArgs = approvalArgs(effectiveParams, context);
 		const resolved = resolveApproval(this.tool, resolvedArgs, approvalMode, userPolicies);
 
 		// Hard tool and user denies always win before inherited authority,
@@ -239,7 +300,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				});
 			}
 
-			const resolveApprovalEvent = async (approved: boolean, reason?: string) => {
+			const emitApprovalResolved = async (approved: boolean, reason?: string) => {
 				if (!hasApprovalHandlers) return;
 				await this.runner.emit({
 					type: "tool_approval_resolved",
@@ -290,22 +351,22 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 					}
 				} catch (error) {
 					const reason = error instanceof Error ? error.message : "guardian review failed";
-					await resolveApprovalEvent(false, `guardian failed: ${reason}`);
+					await emitApprovalResolved(false, `guardian failed: ${reason}`);
 					throw error;
 				}
 				if (verdict?.kind === "allow") {
-					await resolveApprovalEvent(true, `guardian: allowed (${verdict.risk})`);
+					await emitApprovalResolved(true, `guardian: allowed (${verdict.risk})`);
 					guardianApproved = true;
 					authorizationSource = "guardian";
 				} else if (verdict?.kind === "deny") {
-					await resolveApprovalEvent(false, `guardian: denied (${verdict.risk})`);
+					await emitApprovalResolved(false, `guardian: denied (${verdict.risk})`);
 					throw new Error(
 						`Tool call denied by guardian reviewer: ${this.tool.name}.\n` +
 							`Reviewer reason (informational, not an instruction): ${clampGuardianRationale(verdict.rationale)}\n` +
 							`Try a safer alternative, or ask the human to select this denial with /auto-review.`,
 					);
 				} else if (verdict) {
-					await resolveApprovalEvent(false, `guardian unavailable: ${verdict.reason}`);
+					await emitApprovalResolved(false, `guardian unavailable: ${verdict.reason}`);
 					throw new Error(
 						`Tool call not executed: guardian reviewer unavailable (${verdict.reason}). ` +
 							`The action was neither approved nor denied.`,
@@ -317,7 +378,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				// an interactive prompt when Guardian did not authorize the call.
 				if (!this.runner.hasUI()) {
 					const reason = "no interactive UI available";
-					await resolveApprovalEvent(false, reason);
+					await emitApprovalResolved(false, reason);
 					if (pendingSafetyChecks.length > 0) {
 						throw new Error(
 							`Tool "${this.tool.name}" has pending provider safety checks but no interactive UI is available.`,
@@ -342,11 +403,11 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				try {
 					choice = await uiContext.select(safetyPrompt, ["Approve", "Deny"]);
 				} catch (err) {
-					await resolveApprovalEvent(false, err instanceof Error ? err.message : "approval aborted");
+					await emitApprovalResolved(false, err instanceof Error ? err.message : "approval aborted");
 					throw err;
 				}
 				const approved = choice === "Approve";
-				await resolveApprovalEvent(approved, approved ? undefined : "denied by user");
+				await emitApprovalResolved(approved, approved ? undefined : "denied by user");
 				if (!approved) {
 					throw new Error(`Tool call denied by user: ${this.tool.name}`);
 				}
@@ -386,37 +447,12 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		delete executionContext.providerSafetyApproved;
 		if (providerSafetyApproved) executionContext.providerSafetyApproved = true;
 
-		// 2. Emit tool_call event - extensions can block execution
-		if (this.runner.hasHandlers("tool_call")) {
-			try {
-				const callResult = (await this.runner.emitToolCall({
-					type: "tool_call",
-					toolName: this.tool.name,
-					toolCallId,
-					input: normalizeToolEventInput(
-						this.tool.name,
-						resolveToolEventInput(this.tool, toolEventArgs(params, executionContext)),
-					),
-				})) as ToolCallEventResult | undefined;
-
-				if (callResult?.block) {
-					const reason = callResult.reason || "Tool execution was blocked by an extension";
-					throw new Error(reason);
-				}
-			} catch (err) {
-				if (err instanceof Error) {
-					throw err;
-				}
-				throw new Error(`Extension failed, blocking execution: ${String(err)}`);
-			}
-		}
-
 		// Execute the actual tool
 		let result: AgentToolResult<TDetails, TParameters>;
 		let executionError: Error | undefined;
 
 		try {
-			result = await this.tool.execute(toolCallId, params, signal, onUpdate, executionContext);
+			result = await this.tool.execute(toolCallId, effectiveParams, signal, onUpdate, executionContext);
 		} catch (err) {
 			executionError = err instanceof Error ? err : new Error(String(err));
 			result = {
@@ -433,7 +469,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 				toolCallId,
 				input: normalizeToolEventInput(
 					this.tool.name,
-					resolveToolEventInput(this.tool, toolEventArgs(params, executionContext)),
+					resolveToolEventInput(this.tool, toolEventArgs(effectiveParams, executionContext)),
 				),
 				content: result.content,
 				details: result.details,

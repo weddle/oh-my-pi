@@ -105,6 +105,7 @@ function createHarness(
 	});
 	const runner = {
 		hasUI: () => hasUI,
+		consumeToolCallEmitted: () => false,
 		hasHandlers: (event: string) =>
 			event === "tool_approval_requested" ||
 			event === "tool_approval_resolved" ||
@@ -419,19 +420,15 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 		expect(harness.execute).not.toHaveBeenCalled();
 	});
 
-	it("runs an extension veto only after guardian approval", async () => {
+	it("runs an extension veto before requesting Guardian approval", async () => {
 		const harness = createHarness({ outcome: ALLOW, extensionVeto: true });
 
 		await expect(
 			harness.wrapper.execute("guardian-veto", {} as never, undefined, undefined, harness.context()),
 		).rejects.toThrow("extension veto");
 
-		expect(harness.sequence).toEqual([
-			"tool_approval_requested",
-			"guardian",
-			"tool_approval_resolved",
-			"extension-veto",
-		]);
+		expect(harness.sequence).toEqual(["extension-veto"]);
+		expect(harness.review).not.toHaveBeenCalled();
 		expect(harness.execute).not.toHaveBeenCalled();
 	});
 
@@ -583,7 +580,7 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 		expect(harness.execute).not.toHaveBeenCalled();
 	});
 
-	it("keeps an extension veto authoritative after inherited approval resolution", async () => {
+	it("keeps an extension veto ahead of inherited approval bookkeeping", async () => {
 		const harness = createHarness({ extensionVeto: true });
 		const grant = approvalGrant("exec");
 
@@ -599,7 +596,7 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 
 		expect(harness.sequence).toEqual(["extension-veto"]);
 		expect(harness.review).not.toHaveBeenCalled();
-		expect(grant.coverage.coveredCallIds).toEqual(new Set(["inherited-extension-veto"]));
+		expect(grant.coverage.coveredCallIds).toEqual(new Set());
 		expect(harness.execute).not.toHaveBeenCalled();
 	});
 

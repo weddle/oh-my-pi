@@ -442,7 +442,7 @@ export async function createGuardianReviewerToolset(
 		enableMCP: false,
 		hasEditTool: false,
 		requireYieldTool: false,
-		xdevRegistry: undefined,
+		xdev: undefined,
 		getActiveModel: () => model,
 		getActiveModelString: () => `${model.provider}/${model.id}`,
 	};

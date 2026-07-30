@@ -593,6 +593,8 @@ Twenty-five backends. Pin one, or let `auto` walk the chain in order.
 | `mojeek`     | no key (browser)       |
 | `public`     | no key (all of the above, consolidated) |
 
+Exa also accepts a stored API key through `/login exa`; explicit keyless selection uses the public MCP fallback.
+
 ### Specialised handlers
 
 The agent gets structured content, not stripped HTML.
@@ -745,9 +747,10 @@ explicit and reviewable:
 - Upstream updates are integrated deliberately and reverified against the
   approval-ordering, audit, appeal, and subagent contracts before publication.
 
-The current Guardian line began at omp `v17.1.6`; compatibility with later
-upstream changes should not be assumed until they appear on the default branch
-and pass the fork's verification suite.
+The current Guardian line began at omp `v17.1.6` and is verified through
+upstream omp `v17.2.1` (`4df68d604384`). Compatibility with later upstream
+changes should not be assumed until they are integrated and pass the fork's
+verification suite.
 
 ## Upstream philosophy
 

@@ -1,9 +1,9 @@
 # Guardian–Codex parity gap closure plan
 
-Status: reconciled implementation plan
-Planning branch: `plan/guardian-codex-gap-closure`
-OMP baseline: `294384317` (`Require consent for Guardian reviewer fallback`)
-Codex reference: `openai/codex@4d1f66b`
+Status: implemented and verified
+Implementation branch: `feat/guardian-codex-gap-closure`
+OMP compatibility baseline: `v17.2.1` (`4df68d604384`)
+Codex parity reference: `openai/codex@4d1f66b`
 Adversarial review: Fable 5 + Kimi K3, reconciled by joint IRC consensus (2026-07-28)
 
 ## 1. Decision
@@ -734,3 +734,33 @@ These are reasonable OMP adaptations, not silent substitutions.
 `pi-ai` classifies the outer transient/provider failures required by B5 through `AIError`; deviation 9 is limited to provider-specific inner request retry controls.
 
 Any other implementation-time deviation requires a written change to this plan before code is accepted.
+
+## 13. Implementation result
+
+Implemented and accepted on 2026-07-30, then integrated and reverified against
+upstream omp `v17.2.1` (`4df68d604384`).
+
+- The complete coding-agent test suite passed, including the Guardian,
+  approval-wrapper, nested-dispatch, eval-bridge, session, TUI, and subagent
+  buckets.
+- The repository-wide `bun run check` gate passed under the pinned
+  `nightly-2026-07-28` Rust toolchain, including TypeScript/Biome, Rustfmt, and
+  Clippy.
+- Owner acceptance exercised the interactive human approval path, live
+  **Approve for me** switching, default
+  `openai-codex/codex-auto-review` routing, cold `trunk-new` / `full` review,
+  warm `trunk-reused` / `delta` review, session-only mode scope, a real model
+  denial, and the three-denial breaker tripwire.
+- Policy and license provenance, headless failure behavior, exact-action
+  appeals, reviewer fallback, provider-safety ordering, and inherited nested
+  authorization remain covered by focused tests.
+
+The acceptance claim remains scoped to the pinned Codex reference above.
+Current Codex subsequently added Guardian decisions inside its managed-network
+and remote-exec callback system
+([#35652](https://github.com/openai/codex/pull/35652),
+[#36177](https://github.com/openai/codex/pull/36177)). OMP has no equivalent
+managed proxy substrate; that is a follow-on parity surface under deviations 2
+and 6, not an unfinished part of this implementation contract. Codex's
+registered Guardian V2 feature remains disabled by default and is likewise
+outside this plan.

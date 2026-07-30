@@ -56,6 +56,7 @@ function inheritedContext(settings = Settings.isolated({ "tools.approvalMode": "
 
 function wrapperRunner(): ExtensionRunner {
 	return {
+		consumeToolCallEmitted: () => false,
 		hasHandlers: () => false,
 		hasUI: () => false,
 	} as unknown as ExtensionRunner;

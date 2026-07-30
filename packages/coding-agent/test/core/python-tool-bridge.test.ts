@@ -202,6 +202,7 @@ describe("Python tool bridge HTTP server", () => {
 			},
 		} as unknown as AgentTool;
 		const wrapped = new ExtensionToolWrapper(tool, {
+			consumeToolCallEmitted: () => false,
 			hasUI: () => false,
 			hasHandlers: () => false,
 		} as unknown as ExtensionRunner);
