@@ -23,7 +23,7 @@ import {
 import type { PromptTemplate } from "../config/prompt-templates";
 import { buildServiceTierByFamily, resolveSubagentServiceTier } from "../config/service-tier";
 import { Settings } from "../config/settings";
-import { SETTINGS_SCHEMA, type SettingPath } from "../config/settings-schema";
+import { resolveGuardianSubagentsMode, SETTINGS_SCHEMA, type SettingPath } from "../config/settings-schema";
 import type { ToolPathWithSource } from "../extensibility/custom-tools";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import { runExtensionCompact, runExtensionSetModel } from "../extensibility/extensions/compact-handler";
@@ -845,7 +845,16 @@ export function createSubagentSettings(
 	snapshot["tier.openai"] = subagentTiers.openai ?? "none";
 	snapshot["tier.anthropic"] = subagentTiers.anthropic ?? "none";
 	snapshot["tier.google"] = subagentTiers.google ?? "none";
-	const subagentGuardianMode = baseSettings.get("guardian.subagents");
+	// Subagents run headlessly, so `guardian.subagents` supplies their
+	// independent approval boundary. `auto` follows the root approval mode, so
+	// an Approve-for-me root guards its children instead of dropping them to
+	// yolo. The resolved value is stamped into the snapshot: the child's own
+	// approval mode is no longer `approve-for-me`, so leaving `auto` in place
+	// would make the child (and every grandchild) re-resolve it to `off`.
+	const subagentGuardianMode = resolveGuardianSubagentsMode(
+		baseSettings.get("guardian.subagents"),
+		baseSettings.get("tools.approvalMode"),
+	);
 	return Settings.isolated({
 		...snapshot,
 		// Async jobs and bash auto-backgrounding are inherited from the parent:
@@ -854,11 +863,11 @@ export function createSubagentSettings(
 		// owner job outlives the run, so worktree capture/cleanup stays
 		// race-free (previously both were force-disabled here).
 
-		// Subagents run headlessly, so `guardian.subagents` supplies their
-		// independent approval boundary. `off` preserves legacy yolo behavior;
-		// the other values become the child's own approval mode, and the
-		// subagent branch in GuardianGate delegates every resulting escalation.
-		// User `tools.approval` policies still apply in both arms.
+		// `off` preserves legacy yolo behavior; the other values become the
+		// child's own approval mode, and the subagent branch in GuardianGate
+		// delegates every resulting escalation. User `tools.approval` policies
+		// still apply in both arms.
+		"guardian.subagents": subagentGuardianMode,
 		"tools.approvalMode": subagentGuardianMode === "off" ? "yolo" : subagentGuardianMode,
 		...overrides,
 	});

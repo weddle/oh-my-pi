@@ -172,15 +172,22 @@ the evidence already gathered rather than blocking indefinitely.
 
 ### Subagents
 
-`guardian.subagents` independently controls headless child sessions:
+`guardian.subagents` controls headless child sessions. It defaults to `auto`,
+which follows the root approval mode so that choosing Approve for me does not
+leave spawned children unreviewed:
 
 | Value | Child behavior |
 | --- | --- |
-| `off` (default) | Preserve legacy `yolo` subagent behavior. |
+| `auto` (default) | Follow the root: `approve-for-me` guards children as `ask`; any other root mode leaves them at `yolo`. |
+| `off` | Always preserve legacy `yolo` subagent behavior. |
 | `write` | Auto-approve `read`/`write`; send `exec` escalations to the child's Guardian. |
 | `ask` | Auto-approve `read`; send `write` and `exec` escalations to the child's Guardian. |
 
-`/guardian subagents <off|write|ask>` changes this setting for children created
+`auto` is resolved once by the spawning root and the concrete result is stamped
+into the child's settings snapshot, so children and grandchildren inherit a real
+mode rather than re-resolving `auto` against their own (non-root) approval mode.
+
+`/guardian subagents <auto|off|write|ask>` changes this setting for children created
 later in the running session. It never changes the root approval mode or rewrites
 the persisted default. Config sets `guardian.subagents` for new sessions;
 `/settings` edits that default persistently. Each child gets its own gate, audit
@@ -303,6 +310,7 @@ When ACP approval is required, OMP routes it through the ACP client instead of t
 ## Legacy subagent boundary
 
 The `guardian.subagents` setting above replaces the unconditional legacy rule.
-Only `off` creates subagents with `tools.approvalMode: yolo`. Non-off modes give
-each child a real approval mode and its own Guardian gate; user
-`tools.approval.<tool>` policies continue to apply in every arm.
+Only `off` — or `auto` under a non-`approve-for-me` root — creates subagents with
+`tools.approvalMode: yolo`. Every other resolution gives each child a real
+approval mode and its own Guardian gate; user `tools.approval.<tool>` policies
+continue to apply in every arm.

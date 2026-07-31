@@ -415,19 +415,55 @@ export const ROOT_APPROVAL_MODE_OPTIONS: ReadonlyArray<SubmenuOption<ApprovalMod
 
 /**
  * Guardian approval delegation for subagents (`task/executor.ts`'s
- * `createSubagentSettings`). This remains separate from the root approval
- * choice because children are spawned headlessly from a settings snapshot.
- * `off` preserves legacy yolo behavior; `write` and `ask` select which child
- * tiers Guardian reviews.
+ * `createSubagentSettings`). Children are spawned headlessly from a settings
+ * snapshot, so the root resolves this to a concrete mode at spawn time.
+ * `auto` follows the root approval choice: a root running Approve for me
+ * guards its children too, because an unattended child inherits the parent's
+ * intent without inheriting a human reader. `off` preserves legacy yolo
+ * behavior; `write` and `ask` select which child tiers Guardian reviews.
  */
-export const GUARDIAN_SUBAGENTS_VALUES = ["off", "write", "ask"] as const;
+export const GUARDIAN_SUBAGENTS_VALUES = ["auto", "off", "write", "ask"] as const;
 export type GuardianSubagentsMode = (typeof GUARDIAN_SUBAGENTS_VALUES)[number];
 
+/** `guardian.subagents` after `auto` is resolved against the root approval mode. */
+export type ResolvedGuardianSubagentsMode = Exclude<GuardianSubagentsMode, "auto">;
+
+/**
+ * Resolve `guardian.subagents` for children spawned by a root in
+ * `rootApprovalMode`. `auto` maps to `ask` under Approve for me and to `off`
+ * otherwise, so choosing Approve for me at the root does not leave subagents
+ * silently unreviewed. Explicit values always win.
+ *
+ * `ask` rather than `write` deliberately mirrors the root: `approve-for-me`
+ * routes both write- and exec-tier escalations to Guardian, and a child is
+ * *less* supervised than its parent, not more — no human reads its output as it
+ * runs. It also closes a concrete hole: `xd://` devices are invoked through the
+ * `write` tool, so write-tier auto-approval would let a child reach
+ * `xd://github` (`pr_push`) or `xd://browser` (arbitrary Node) unreviewed.
+ *
+ * Callers MUST stamp the result into the child snapshot rather than passing
+ * `auto` down: the child's own approval mode is no longer `approve-for-me`, so
+ * re-resolving `auto` in the child would collapse it to `off`.
+ */
+export function resolveGuardianSubagentsMode(
+	mode: GuardianSubagentsMode,
+	rootApprovalMode: ApprovalMode,
+): ResolvedGuardianSubagentsMode {
+	if (mode !== "auto") return mode;
+	return rootApprovalMode === "approve-for-me" ? "ask" : "off";
+}
+
 export const GUARDIAN_SUBAGENTS_OPTIONS: ReadonlyArray<SubmenuOption<GuardianSubagentsMode>> = [
+	{
+		value: "auto",
+		label: "Auto (recommended)",
+		description:
+			"Follow the root: Approve for me guards subagents at Ask, any other root mode leaves them at yolo.",
+	},
 	{ value: "off", label: "Off", description: "Subagents run unattended at yolo, same as no-guardian users today." },
 	{
 		value: "write",
-		label: "Write (recommended)",
+		label: "Write",
 		description:
 			"Guardian reviews exec-tier child calls such as bash, eval, browser, and task while ordinary writes stay fast.",
 	},
@@ -3723,20 +3759,20 @@ export const SETTINGS_SCHEMA = {
 	},
 
 	// Guardian approval delegation for subagents (interaction tab; consumed by
-	// `createSubagentSettings`, `task/executor.ts`). This is independent from
-	// the root approval mode because children inherit a spawn-time settings
-	// snapshot. Session-scoped changes go through `/guardian subagents`; they
-	// apply only to children spawned after the switch.
+	// `createSubagentSettings`, `task/executor.ts`). Children inherit a
+	// spawn-time settings snapshot, so the root resolves `auto` to a concrete
+	// mode before stamping it. Session-scoped changes go through
+	// `/guardian subagents`; they apply only to children spawned after the switch.
 	"guardian.subagents": {
 		type: "enum",
 		values: GUARDIAN_SUBAGENTS_VALUES,
-		default: "off",
+		default: "auto",
 		ui: {
 			tab: "interaction",
 			group: "Approvals",
 			label: "Approve for me on subagents",
 			description:
-				"Whether spawned subagents run under a Guardian reviewer instead of yolo. Off preserves unattended yolo children. Write (recommended) reviews exec-tier calls while ordinary writes stay fast. Ask reviews write- and exec-tier calls. Session switches apply only to subsequently spawned children.",
+				"Whether spawned subagents run under a Guardian reviewer instead of yolo. Auto (recommended) follows the root: Approve for me guards children at Ask, any other root mode leaves them at yolo. Off always preserves unattended yolo children. Write reviews exec-tier calls while ordinary writes stay fast. Ask reviews write- and exec-tier calls. Session switches apply only to subsequently spawned children.",
 			options: GUARDIAN_SUBAGENTS_OPTIONS,
 		},
 	},

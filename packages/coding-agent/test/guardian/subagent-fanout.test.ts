@@ -198,6 +198,43 @@ describe("createSubagentSettings off — legacy yolo", () => {
 	});
 });
 
+describe("createSubagentSettings auto — follows the root approval mode", () => {
+	it("guards children of an approve-for-me root at ask, and keeps guarding grandchildren", () => {
+		// The regression this exists to prevent: an `approve-for-me` root whose
+		// children silently ran at yolo because `guardian.subagents` defaulted off.
+		// `ask` mirrors the root so a child is not less-reviewed than its parent,
+		// and so `xd://` device calls (which travel via the `write` tool) are seen.
+		const parent = Settings.isolated({ "guardian.subagents": "auto", "tools.approvalMode": "approve-for-me" });
+		const child = createSubagentSettings(parent);
+
+		expect(child.get("tools.approvalMode")).toBe("ask");
+		// The resolved mode must be stamped, not left as `auto`: the child's own
+		// approval mode is no longer `approve-for-me`, so a lazily-resolved `auto`
+		// would collapse to `off` here and disable the child's gate.
+		expect(child.get("guardian.subagents")).toBe("ask");
+		expect(buildAgentGate(child, true).gate.isEnabledForSurface(false)).toBe(true);
+
+		const grandchild = createSubagentSettings(child);
+		expect(grandchild.get("tools.approvalMode")).toBe("ask");
+		expect(grandchild.get("guardian.subagents")).toBe("ask");
+		expect(buildAgentGate(grandchild, true).gate.isEnabledForSurface(false)).toBe(true);
+	});
+
+	it("leaves children of a yolo root unattended, preserving legacy behavior", () => {
+		const parent = Settings.isolated({ "guardian.subagents": "auto", "tools.approvalMode": "yolo" });
+		const child = createSubagentSettings(parent);
+
+		expect(child.get("tools.approvalMode")).toBe("yolo");
+		expect(child.get("guardian.subagents")).toBe("off");
+		expect(buildAgentGate(child, true).gate.isEnabledForSurface(false)).toBe(false);
+	});
+
+	it("honors an explicit off even under an approve-for-me root", () => {
+		const parent = Settings.isolated({ "guardian.subagents": "off", "tools.approvalMode": "approve-for-me" });
+		expect(createSubagentSettings(parent).get("tools.approvalMode")).toBe("yolo");
+	});
+});
+
 describe("createSubagentSettings write — real child approval mode", () => {
 	it("stamps write and denies an exec-tier call through the child's own gate and audit", async () => {
 		const parent = Settings.isolated({ "guardian.subagents": "write" });

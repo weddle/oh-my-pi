@@ -107,7 +107,7 @@ describe("/guardian subagents mode (ACP/text)", () => {
 		expect(h.override).not.toHaveBeenCalledWith("tools.approvalMode", expect.anything());
 		expect(h.set).not.toHaveBeenCalled();
 		expect(h.output).toHaveBeenCalledWith(
-			"Guardian approvals for subagents: Write (recommended) — Guardian reviews exec-tier child calls such as bash, eval, browser, and task while ordinary writes stay fast.",
+			"Guardian approvals for subagents: Write — Guardian reviews exec-tier child calls such as bash, eval, browser, and task while ordinary writes stay fast.",
 		);
 		expect(h.notifyConfigChanged).toHaveBeenCalledTimes(1);
 	});
@@ -204,15 +204,20 @@ describe("/guardian root approval mode (TUI)", () => {
 describe("/guardian subagents mode (TUI)", () => {
 	it("opens the subagent selector and applies the selected mode", async () => {
 		const h = tuiRuntime("approve-for-me", "off");
-		h.showHookSelector.mockResolvedValueOnce("Write (recommended)");
+		h.showHookSelector.mockResolvedValueOnce("Write");
 
 		const handled = await executeBuiltinSlashCommand("/guardian subagents", h.runtime);
 
 		expect(handled).toBe(true);
 		expect(h.showHookSelector).toHaveBeenCalledWith("Guardian approvals for subagents", [
+			{
+				label: "Auto (recommended)",
+				description:
+					"Follow the root: Approve for me guards subagents at Ask, any other root mode leaves them at yolo.",
+			},
 			{ label: "Off", description: "Subagents run unattended at yolo, same as no-guardian users today." },
 			{
-				label: "Write (recommended)",
+				label: "Write",
 				description:
 					"Guardian reviews exec-tier child calls such as bash, eval, browser, and task while ordinary writes stay fast.",
 			},
@@ -224,7 +229,17 @@ describe("/guardian subagents mode (TUI)", () => {
 		expect(h.override).toHaveBeenCalledWith("guardian.subagents", "write");
 		expect(h.override).not.toHaveBeenCalledWith("tools.approvalMode", expect.anything());
 		expect(h.showStatus).toHaveBeenCalledWith(
-			"Guardian approvals for subagents: Write (recommended) — Guardian reviews exec-tier child calls such as bash, eval, browser, and task while ordinary writes stay fast.",
+			"Guardian approvals for subagents: Write — Guardian reviews exec-tier child calls such as bash, eval, browser, and task while ordinary writes stay fast.",
+		);
+	});
+
+	it("accepts auto as an explicit subagent mode", async () => {
+		const h = tuiRuntime("approve-for-me", "off");
+		await executeBuiltinSlashCommand("/guardian subagents auto", h.runtime);
+		expect(h.showHookSelector).not.toHaveBeenCalled();
+		expect(h.override).toHaveBeenCalledWith("guardian.subagents", "auto");
+		expect(h.showStatus).toHaveBeenCalledWith(
+			expect.stringContaining("Guardian approvals for subagents: Auto (recommended)"),
 		);
 	});
 
