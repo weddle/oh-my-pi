@@ -13,6 +13,11 @@
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { getModelMatchPreferences, resolveModelRoleValue } from "../config/model-resolver";
+import {
+	findRetryFallbackCandidates,
+	getRetryFallbackChains,
+	resolveRetryFallbackChainKey,
+} from "../session/retry-fallback-chains";
 import type { CustomEntry } from "../session/session-entries";
 import type { ApprovalMode } from "../tools/approval";
 import type { ToolApprovalGrant } from "../tools/context";
@@ -463,31 +468,50 @@ export class GuardianGate {
 	}
 
 	/**
-	 * Resolve the reviewer for this call.
+	 * Resolve the configured reviewer, then its explicitly configured retry
+	 * fallback chain when the reviewer is absent from the currently available
+	 * models.
 	 *
-	 * Deliberately not `resolveAdvisorRoleSelection` and deliberately not
-	 * `formatModelRoleAlias("guardian")`: alias resolution owns built-in priority
-	 * defaults (`model-resolver.ts:960-968`), which is the wrong abstraction for
-	 * a role whose entire contract is "no substitution for an explicit choice".
+	 * Guardian does not otherwise inherit a model-role priority chain: an
+	 * explicit `modelRoles.guardian` remains authoritative until it is actually
+	 * unavailable.
 	 */
 	#resolveReviewer(): GuardianReviewerResolution {
 		const { modelRegistry, settings } = this.#deps;
 		const availableModels = modelRegistry.getAvailable();
 		const matchPreferences = getModelMatchPreferences(settings);
-
 		const explicitRole = settings.getModelRole("guardian");
-		if (explicitRole !== undefined) {
-			const model = resolveModelRoleValue(explicitRole, availableModels, { settings, matchPreferences }).model;
-			return model ? { model, selector: modelKey(model) } : { selector: explicitRole };
+		const selector = explicitRole ?? GUARDIAN_DEFAULT_MODEL;
+		const model = resolveModelRoleValue(selector, availableModels, { settings, matchPreferences }).model;
+		if (model) return { model, selector: modelKey(model) };
+		const fallbackChains = getRetryFallbackChains(settings);
+		const fallbackContext = {
+			chains: fallbackChains,
+			getModelRole: (role: string) => settings.getModelRole(role),
+			modelLookup: modelRegistry,
+		};
+		const chainKey = resolveRetryFallbackChainKey(
+			fallbackContext,
+			selector,
+			undefined,
+			explicitRole === undefined ? undefined : "guardian",
+		);
+		if (chainKey) {
+			for (const fallback of findRetryFallbackCandidates(
+				fallbackContext,
+				chainKey,
+				selector,
+				undefined,
+				{ allowMissingPrimary: true },
+			)) {
+				const fallbackModel = availableModels.find(
+					candidate => candidate.provider === fallback.provider && candidate.id === fallback.id,
+				);
+				if (fallbackModel) return { model: fallbackModel, selector: modelKey(fallbackModel) };
+			}
 		}
 
-		const preferred = resolveModelRoleValue(GUARDIAN_DEFAULT_MODEL, availableModels, {
-			settings,
-			matchPreferences,
-		}).model;
-		if (preferred) return { model: preferred, selector: modelKey(preferred) };
-
-		return { selector: GUARDIAN_DEFAULT_MODEL };
+		return { selector };
 	}
 
 	/** Steps 5-7: breakers, then durable audit, then the visible approval card. */
