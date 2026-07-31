@@ -60,6 +60,7 @@ interface DisplayedMessage {
 interface GateOptions {
 	models?: Model[];
 	roles?: Record<string, string>;
+	fallbackChains?: Record<string, string[]>;
 	results?: GuardianManagerReviewResult[];
 	obfuscator?: SecretObfuscator;
 	isSubagent?: boolean;
@@ -121,7 +122,10 @@ function unavailableResult(reason = "provider overloaded"): GuardianManagerRevie
 
 function createGate(options: GateOptions = {}): GateHarness {
 	const models = options.models ?? [AUTO_REVIEW_MODEL, PRIMARY_MODEL, EXPLICIT_MODEL];
-	const settings = Settings.isolated(options.roles ? { modelRoles: options.roles } : {});
+	const settings = Settings.isolated({
+		...(options.roles ? { modelRoles: options.roles } : {}),
+		...(options.fallbackChains ? { "retry.fallbackChains": options.fallbackChains } : {}),
+	});
 	const branch: SessionEntry[] = [];
 	const displayed: DisplayedMessage[] = [];
 	const aborts: string[] = [];
@@ -150,6 +154,12 @@ function createGate(options: GateOptions = {}): GateHarness {
 	};
 	const modelRegistryStub = {
 		getAvailable: () => models,
+		find: (provider: string, id: string) =>
+			[AUTO_REVIEW_MODEL, PRIMARY_MODEL, EXPLICIT_MODEL].find(
+				model => model.provider === provider && model.id === id,
+			),
+		hasProvider: (provider: string) =>
+			[AUTO_REVIEW_MODEL, PRIMARY_MODEL, EXPLICIT_MODEL].some(model => model.provider === provider),
 		getApiKey: async () => "test-api-key",
 	};
 	vi.spyOn(GuardianReviewSessionManager.prototype, "review").mockImplementation(async input => {
@@ -237,6 +247,18 @@ describe("reviewer resolution", () => {
 		expect(outcome).toEqual(expect.objectContaining({ kind: "unavailable", reason: "no-model" }));
 		expect(harness.reviewInputs).toHaveLength(0);
 		expect(harness.audits()[0].unavailableReason).toBe("no-model");
+	});
+
+	it("uses the configured fallback when the reviewer is unavailable", async () => {
+		const harness = createGate({
+			models: [PRIMARY_MODEL],
+			fallbackChains: {
+				[GUARDIAN_DEFAULT_MODEL]: ["openai/gpt-5.6"],
+			},
+		});
+		await harness.gate.review(request());
+		expect(harness.reviewInputs[0].model.id).toBe("gpt-5.6");
+		expect(harness.audits()[0].model).toBe("openai/gpt-5.6");
 	});
 
 	it("requires explicit interactive consent before using the primary model", async () => {
