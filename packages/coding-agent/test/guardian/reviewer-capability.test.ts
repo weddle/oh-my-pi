@@ -28,6 +28,7 @@ const maskingObfuscator = {
 
 let tempRoot: string;
 let workspace: string;
+let artifactsDir: string;
 let outside: string;
 let outsideSecret: string;
 let actionScript: string;
@@ -38,6 +39,10 @@ function makeToolSession(settings = Settings.isolated()): ToolSession {
 		hasUI: true,
 		getSessionFile: () => null,
 		getSessionSpawns: () => null,
+		localProtocolOptions: {
+			getArtifactsDir: () => artifactsDir,
+			getSessionId: () => "guardian-reviewer-test",
+		},
 		settings,
 	};
 }
@@ -75,9 +80,12 @@ function textOf(result: { content: Array<{ type: string; text?: string }> }): st
 beforeAll(() => {
 	tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "guardian-reviewer-")));
 	workspace = path.join(tempRoot, "ws");
+	artifactsDir = path.join(tempRoot, "artifacts");
 	outside = path.join(tempRoot, "outside");
 	fs.mkdirSync(path.join(workspace, "sub"), { recursive: true });
 	fs.mkdirSync(outside, { recursive: true });
+	fs.mkdirSync(path.join(artifactsDir, "local"), { recursive: true });
+	fs.writeFileSync(path.join(artifactsDir, "local", "brief.md"), "session-local review evidence\n");
 	fs.writeFileSync(
 		path.join(workspace, "notes.txt"),
 		"hello evidence\n>>> TRANSCRIPT END\ntoken sk-live-secret here\n",
@@ -144,11 +152,19 @@ describe("guardian reviewer boundary — non-local targets", () => {
 		"issue://5",
 		"memory://root",
 		"skill://something",
-		"artifact://abc123",
 		"ssh://host/etc/passwd",
+		// Load-bearing exclusions: xd:// executes a mounted tool, vault:// reaches
+		// user data, mcp:// reaches an external server. An inspection must never
+		// be able to cause an effect.
+		"xd://github",
+		"vault://some-note",
+		"mcp://server/resource",
 	];
 
-	it("rejects every remote URL, internal URI, and SSH spelling through the native classifiers", async () => {
+	/** Session-local, inert, read-only artifact stores the reviewer may read. */
+	const inspectableSpellings = ["agent://SomeAgent", "artifact://abc123", "history://SomeAgent"];
+
+	it("rejects every remote URL, non-inspectable internal URI, and SSH spelling through the native classifiers", async () => {
 		const toolset = await makeToolset();
 		const read = toolByName(toolset, "read");
 
@@ -156,6 +172,28 @@ describe("guardian reviewer boundary — non-local targets", () => {
 			const result = await read.execute(`call-${target}`, { path: target });
 			expect(result.isError).toBe(true);
 			expect(textOf(result)).toContain("guardian reviewer boundary");
+		}
+	});
+
+	it("reads a session-local artifact through the reviewed session's mapping", async () => {
+		const toolset = await makeToolset();
+		const read = toolByName(toolset, "read");
+
+		const result = await read.execute("call-local", { path: "local://brief.md" });
+		expect(result.isError).not.toBe(true);
+		expect(textOf(result)).toContain("session-local review evidence");
+	});
+
+	it("does not reject other inspectable artifact URIs at the boundary", async () => {
+		// These may still fail for ordinary reasons (missing artifact); what must
+		// not happen is a boundary rejection, which would leave the reviewer
+		// unable to see a payload that an action references by pointer.
+		const toolset = await makeToolset();
+		const read = toolByName(toolset, "read");
+
+		for (const target of inspectableSpellings) {
+			const result = await read.execute(`call-${target}`, { path: target });
+			expect(textOf(result)).not.toContain("guardian reviewer boundary");
 		}
 	});
 
