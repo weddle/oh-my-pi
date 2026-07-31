@@ -13,6 +13,7 @@
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { getModelMatchPreferences, resolveModelRoleValue } from "../config/model-resolver";
+import { resolveGuardianSubagentsMode } from "../config/settings-schema";
 import {
 	findRetryFallbackCandidates,
 	getRetryFallbackChains,
@@ -205,13 +206,21 @@ export class GuardianGate {
 	 * remain automatic. Other interactive root modes keep the human reviewer.
 	 *
 	 * Headless roots retain the internal `guardian.mode: auto` fallback for
-	 * automation when Write or Ask produces a prompt. Subagents remain an
-	 * independent axis keyed by `guardian.subagents`; their own approval mode
-	 * determines which tiers escalate.
+	 * automation when Write or Ask produces a prompt. Subagents are keyed by
+	 * `guardian.subagents`, whose `auto` default follows the root approval mode
+	 * so an Approve-for-me root guards its children; `createSubagentSettings`
+	 * stamps the resolved value, so a child normally reads a concrete mode here.
+	 * The resolve call is retained for robustness if `auto` ever reaches a
+	 * child unresolved. Their own approval mode determines which tiers escalate.
 	 */
 	isEnabledForSurface(hasUI: boolean): boolean {
 		const { modelRegistry, settings } = this.#deps;
-		if (this.#deps.isSubagent) return settings.get("guardian.subagents") !== "off";
+		if (this.#deps.isSubagent) {
+			return (
+				resolveGuardianSubagentsMode(settings.get("guardian.subagents"), settings.get("tools.approvalMode")) !==
+				"off"
+			);
+		}
 		if (settings.get("tools.approvalMode") === "approve-for-me") return true;
 		if (settings.get("guardian.mode") === "off") return false;
 		if (hasUI) return false;

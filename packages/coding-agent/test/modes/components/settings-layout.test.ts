@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import {
+	resolveGuardianSubagentsMode,
 	SETTING_TABS,
 	SETTINGS_SCHEMA,
 	type SettingPath,
@@ -185,16 +186,22 @@ describe("settings layout", () => {
 		expect(getSettingsForTab("interaction").find(def => def.path === "guardian.mode")).toBeUndefined();
 	});
 
-	it("exposes guardian.subagents as an independent Approvals submenu, default off", () => {
+	it("exposes guardian.subagents as an Approvals submenu defaulting to auto", () => {
 		const def = getSettingsForTab("interaction").find(def => def.path === "guardian.subagents");
 
 		expect(def?.type).toBe("submenu");
 		if (def?.type !== "submenu") throw new Error("guardian.subagents should render as a submenu");
 		expect(def.group).toBe("Approvals");
 		expect(def.label).toBe("Approve for me on subagents");
-		expect(SETTINGS_SCHEMA["guardian.subagents"].default).toBe("off");
-		expect(SETTINGS_SCHEMA["guardian.subagents"].values).toEqual(["off", "write", "ask"]);
+		expect(SETTINGS_SCHEMA["guardian.subagents"].default).toBe("auto");
+		expect(SETTINGS_SCHEMA["guardian.subagents"].values).toEqual(["auto", "off", "write", "ask"]);
 		expect(def.options).toEqual([
+			{
+				value: "auto",
+				label: "Auto (recommended)",
+				description:
+					"Follow the root: Approve for me guards subagents at Ask, any other root mode leaves them at yolo.",
+			},
 			{
 				value: "off",
 				label: "Off",
@@ -202,7 +209,7 @@ describe("settings layout", () => {
 			},
 			{
 				value: "write",
-				label: "Write (recommended)",
+				label: "Write",
 				description:
 					"Guardian reviews exec-tier child calls such as bash, eval, browser, and task while ordinary writes stay fast.",
 			},
@@ -213,5 +220,19 @@ describe("settings layout", () => {
 			},
 		]);
 		expect(SETTINGS_SCHEMA["guardian.mode"].default).toBe("auto");
+	});
+
+	it("resolves guardian.subagents auto from the root approval mode", () => {
+		// The whole point of `auto`: choosing Approve for me at the root must not
+		// leave spawned children unreviewed at yolo.
+		expect(resolveGuardianSubagentsMode("auto", "approve-for-me")).toBe("ask");
+		expect(resolveGuardianSubagentsMode("auto", "yolo")).toBe("off");
+		expect(resolveGuardianSubagentsMode("auto", "write")).toBe("off");
+		expect(resolveGuardianSubagentsMode("auto", "ask")).toBe("off");
+
+		// Explicit values are never overridden by the root mode.
+		expect(resolveGuardianSubagentsMode("off", "approve-for-me")).toBe("off");
+		expect(resolveGuardianSubagentsMode("ask", "yolo")).toBe("ask");
+		expect(resolveGuardianSubagentsMode("write", "yolo")).toBe("write");
 	});
 });
