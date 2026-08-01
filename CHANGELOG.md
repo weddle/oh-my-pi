@@ -28,7 +28,7 @@ which this fork leaves untouched to keep rebases clean.
 
 ---
 
-## (pending) — 2026-08-01 — gomp rebrand
+## `f621d0557` — 2026-08-01 — gomp rebrand
 
 The fork is now **gomp** — "Guardian of my pi". The binary, CLI display name,
 help usage, generated completions, npm `bin` entry, and the `bun setup` dev
@@ -48,10 +48,6 @@ Docs: `README.md` is now gomp's own README (fork delta, attribution,
 non-affiliation, and a **Compatibility with omp** section enumerating the
 additive config and session surface), and the verbatim upstream README at the
 pinned base is preserved as [`README-omp.md`](README-omp.md).
-
-This entry carries `(pending)` instead of a hash because the commit that makes
-the rename cannot contain its own hash; the next commit touching this file
-fills it in.
 
 ## `170dd6c7f` — 2026-08-01 — Fork changelog and axis-split docs
 
