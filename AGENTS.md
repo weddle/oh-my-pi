@@ -253,6 +253,16 @@ such entry is the current base. Rebases also regenerate `README-omp.md` from
 the new upstream base commit (`git show <base>:README.md > README-omp.md`), so
 the verbatim upstream README always matches the base this fork sits on.
 
+**Rebase ritual (this repository):** the fork is a linear patch series on a
+pinned upstream tag; integrate upstream by rebase + force-push, never by
+merge commits. `guardian-omp` is the only long-lived branch. Steps:
+`git fetch upstream --tags`; tag the current state
+(`git tag guardian-omp@<old-tag>`); `git rebase --onto <new-base> <old-base>
+guardian-omp` (rerere is enabled — resolutions replay); audit with
+`git range-diff`; regenerate `README-omp.md` from the new base; add the
+CHANGELOG base entry; run fork verification (package check + suites, build,
+smoke); `git push --force-with-lease origin guardian-omp`.
+
 **Format** — sections under `## [Unreleased]`:
 - `### Breaking Changes` (first if present)
 - `### Added`
