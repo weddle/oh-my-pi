@@ -20,7 +20,7 @@ Three conventions:
 
 **Current upstream base:** [`8baa3300b`](https://github.com/can1357/oh-my-pi/commit/8baa3300b)
 (tag `v17.2.3`, [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi)),
-rebased onto in `(pending)` (2026-08-01).
+rebased onto in `3fff6cab3` (2026-08-01).
 
 Upstream's own release history lives in
 [`packages/coding-agent/CHANGELOG.md`](packages/coding-agent/CHANGELOG.md),
@@ -28,7 +28,7 @@ which this fork leaves untouched to keep rebases clean.
 
 ---
 
-## (pending) — 2026-08-01 — Rebase onto upstream `v17.2.3`
+## `3fff6cab3` — 2026-08-01 — Rebase onto upstream `v17.2.3`
 
 Rebased the fork from upstream base `4df68d604` (`v17.2.1`) onto
 [`8baa3300b`](https://github.com/can1357/oh-my-pi/commit/8baa3300b)
