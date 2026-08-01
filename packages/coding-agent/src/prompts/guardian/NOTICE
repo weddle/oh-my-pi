@@ -1,0 +1,21 @@
+This directory contains two files vendored verbatim, byte-for-byte, from
+OpenAI Codex (https://github.com/openai/codex), pinned at commit 4d1f66b:
+
+  - policy.md          <- codex-rs/core/src/guardian/policy.md
+  - policy_template.md <- codex-rs/core/src/guardian/policy_template.md
+
+OpenAI Codex / Copyright 2025 OpenAI
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not
+use these files except in compliance with the License. A copy of the License
+is included alongside this notice as LICENSE, and is also available at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, files distributed
+under the License are distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+
+No other content in this repository is derived from, or licensed under the
+terms of, the OpenAI Codex source referenced above.

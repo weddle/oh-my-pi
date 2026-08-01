@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { coerceServiceTierByFamily, type ProviderPayload, type ServiceTierByFamily } from "@oh-my-pi/pi-ai";
 import * as snapcompact from "@oh-my-pi/snapcompact";
+import { isGuardianDisplayOnlyMessageType } from "../guardian/types";
 import {
 	createBranchSummaryMessage,
 	createCompactionSummaryMessage,
@@ -20,6 +21,19 @@ const LEGACY_SNAPCOMPACT_ARCHIVE_TEXT_GUARD = 250_000;
 const LEGACY_SNAPCOMPACT_TRUNCATED_CHARS_GUARD = 1_000_000;
 const SUPERSEDED_COMPACTION_SUMMARY = "[Superseded compaction summary elided after a newer compaction]";
 const SUPERSEDED_COMPACTION_SHORT_SUMMARY = "Superseded compaction elided";
+
+/**
+ * Custom message types that are transcript furniture and never LLM context.
+ *
+ * The guardian's automatic-approval card and its model-degradation notice are
+ * persisted as `CustomMessageEntry` so live UIs render them and every reload or
+ * `/tree` rebuild (`{ transcript: true }`) shows them again. They are still not
+ * evidence: a reviewer's prose describing what it just permitted is a record of
+ * a decision, not an instruction, and replaying it to the primary agent would
+ * let one model's rationale steer the next turn. A durable `CustomEntry` would
+ * keep them out of context but also out of the chat, which is exactly the
+ * tradeoff this narrow exclusion exists to avoid.
+ */
 
 function hasLegacySnapcompactFrames(archive: snapcompact.Archive): boolean {
 	return archive.frames.some(frame => frame.font === undefined && frame.variant === undefined);
@@ -322,6 +336,7 @@ export function buildSessionContext(
 		} else if (entry.type === "custom_message") {
 			if (!isCustomMessageContent(entry.content)) return;
 			const normalized = normalizeCustomMessagePayload(entry);
+			if (!options?.transcript && isGuardianDisplayOnlyMessageType(normalized.customType)) return;
 			const attribution = entry.attribution === undefined ? undefined : normalized.attribution;
 			pushMessage(
 				createCustomMessage(

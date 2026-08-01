@@ -183,7 +183,7 @@ describe("Codex model discovery", () => {
 		expect(legacy?.contextWindow).toBe(272_000);
 	});
 
-	it("keeps account-listed API-unsupported models while pruning hidden and absent models", async () => {
+	it("keeps the API-supported codex-auto-review hidden exception while pruning other hidden, API-unsupported codex-auto-review, and absent models", async () => {
 		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-catalog-codex-authoritative-"));
 		const staticOnlyModel: ModelSpec<"openai-codex-responses"> = {
 			id: "unsupported-static",
@@ -224,8 +224,14 @@ describe("Codex model discovery", () => {
 								supported_in_api: true,
 							},
 							{
-								slug: "hide-model",
-								display_name: "Hide model",
+								slug: "codex-auto-review",
+								display_name: "Codex Auto Review",
+								visibility: "hide",
+								supported_in_api: false,
+							},
+							{
+								slug: "codex-auto-review",
+								display_name: "Codex Auto Review",
 								visibility: "hide",
 								supported_in_api: true,
 							},
@@ -247,8 +253,8 @@ describe("Codex model discovery", () => {
 				"online",
 			);
 
-			expect(result.models.map(model => model.id)).toEqual(["gpt-5.3-codex-spark"]);
-			expect(result.models[0]).toMatchObject({
+			expect(result.models.map(model => model.id).sort()).toEqual(["codex-auto-review", "gpt-5.3-codex-spark"]);
+			expect(result.models.find(model => model.id === "gpt-5.3-codex-spark")).toMatchObject({
 				contextWindow: 128_000,
 				maxTokens: 128_000,
 			});

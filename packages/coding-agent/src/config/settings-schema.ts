@@ -27,6 +27,7 @@ import {
 	TINY_TITLE_MODEL_OPTIONS,
 	TINY_TITLE_MODEL_VALUES,
 } from "../tiny/models";
+import { APPROVAL_MODE_VALUES, type ApprovalMode } from "../tools/approval";
 import { IMAGE_PROVIDER_CHOICES, type ImageProvider } from "../tools/image-providers";
 import {
 	DEFAULT_TTS_LOCAL_MODEL_KEY,
@@ -377,6 +378,63 @@ export const DEFAULT_BASH_INTERCEPTOR_RULES: BashInterceptorRule[] = [
 			"^\\s*(?:(?:bun|npm|pnpm|yarn)\\s+(?:run\\s+)?\\S+|cargo\\s+watch|watchexec|pytest|vitest|jest|tsc)(?:.|\\n)*(?:--watch|-w)(?:\\s|$)",
 		tool: "hub",
 		message: 'Use the `hub` tool (`op:"start"`) for watch mode so its output, input, and lifecycle stay managed.',
+	},
+];
+
+/**
+ * Internal headless fallback policy. Root users select Guardian through the
+ * unified `tools.approvalMode: approve-for-me` mode; this hidden setting keeps
+ * automatic headless review configurable without exposing a second root axis.
+ */
+export const GUARDIAN_MODE_VALUES = ["auto", "off"] as const;
+export type GuardianMode = (typeof GUARDIAN_MODE_VALUES)[number];
+
+/** Root approval choices shared by `/settings` and `/guardian`. */
+export const ROOT_APPROVAL_MODE_OPTIONS: ReadonlyArray<SubmenuOption<ApprovalMode>> = [
+	{
+		value: "write",
+		label: "Write",
+		description: "Allow reads and ordinary writes; ask the human before exec-tier calls.",
+	},
+	{
+		value: "ask",
+		label: "Ask",
+		description: "Allow reads; ask the human before write- and exec-tier calls.",
+	},
+	{
+		value: "approve-for-me",
+		label: "Approve for me",
+		description: "Allow reads; have Guardian review write- and exec-tier calls.",
+	},
+	{
+		value: "yolo",
+		label: "Yolo",
+		description: "Allow read-, write-, and exec-tier calls without ordinary approval.",
+	},
+];
+
+/**
+ * Guardian approval delegation for subagents (`task/executor.ts`'s
+ * `createSubagentSettings`). This remains separate from the root approval
+ * choice because children are spawned headlessly from a settings snapshot.
+ * `off` preserves legacy yolo behavior; `write` and `ask` select which child
+ * tiers Guardian reviews.
+ */
+export const GUARDIAN_SUBAGENTS_VALUES = ["off", "write", "ask"] as const;
+export type GuardianSubagentsMode = (typeof GUARDIAN_SUBAGENTS_VALUES)[number];
+
+export const GUARDIAN_SUBAGENTS_OPTIONS: ReadonlyArray<SubmenuOption<GuardianSubagentsMode>> = [
+	{ value: "off", label: "Off", description: "Subagents run unattended at yolo, same as no-guardian users today." },
+	{
+		value: "write",
+		label: "Write (recommended)",
+		description:
+			"Guardian reviews exec-tier child calls such as bash, eval, browser, and task while ordinary writes stay fast.",
+	},
+	{
+		value: "ask",
+		label: "Ask",
+		description: "Guardian reviews write- and exec-tier child calls; read-tier calls remain automatic.",
 	},
 ];
 
@@ -1797,12 +1855,12 @@ export const SETTINGS_SCHEMA = {
 
 	"startup.checkUpdate": {
 		type: "boolean",
-		default: true,
+		default: false,
 		ui: {
 			tab: "interaction",
 			group: "Startup & Updates",
-			label: "Check for Updates",
-			description: "Check for omp updates on startup",
+			label: "Check Upstream Releases",
+			description: "Check for upstream omp releases; Guardian core updates remain source-managed",
 		},
 	},
 
@@ -3640,39 +3698,46 @@ export const SETTINGS_SCHEMA = {
 		},
 	},
 
-	// Default tool approval mode (interaction tab, but governs the tool wrapper).
-	//   "always-ask" — auto-approves read-tier tools only; prompts for write/exec.
-	//   "write"      — auto-approves read and write-tier tools; prompts for exec.
-	//   "yolo"       — auto-approves every tier.
+	// One root approval axis: the first two modes ask the human, Approve for me
+	// uses the same boundary as Ask but delegates those prompts to Guardian, and
+	// yolo auto-approves every tier. Read-tier calls are automatic in all modes.
 	"tools.approvalMode": {
 		type: "enum",
-		values: ["always-ask", "write", "yolo"] as const,
+		values: APPROVAL_MODE_VALUES,
 		default: "yolo",
 		ui: {
 			tab: "interaction",
 			group: "Approvals",
-			label: "Tool Approval",
+			label: "Approval mode",
+			description: "Choose which tool tiers require approval and whether the human or Guardian handles it.",
+			options: ROOT_APPROVAL_MODE_OPTIONS,
+		},
+	},
+
+	// Hidden automation policy for non-interactive roots that use Write or Ask.
+	// Explicit Approve for me is represented solely by tools.approvalMode.
+	"guardian.mode": {
+		type: "enum",
+		values: GUARDIAN_MODE_VALUES,
+		default: "auto",
+	},
+
+	// Guardian approval delegation for subagents (interaction tab; consumed by
+	// `createSubagentSettings`, `task/executor.ts`). This is independent from
+	// the root approval mode because children inherit a spawn-time settings
+	// snapshot. Session-scoped changes go through `/guardian subagents`; they
+	// apply only to children spawned after the switch.
+	"guardian.subagents": {
+		type: "enum",
+		values: GUARDIAN_SUBAGENTS_VALUES,
+		default: "off",
+		ui: {
+			tab: "interaction",
+			group: "Approvals",
+			label: "Approve for me on subagents",
 			description:
-				"Default approval behavior for tool calls. 'Always ask' auto-approves read-only tools only. 'Write' auto-approves read and workspace-write tools. 'Yolo' auto-approves all tiers; user policy may still prompt or block.",
-			options: [
-				{
-					value: "always-ask",
-					label: "Always ask",
-					description: "Auto-approve read-only tools; require confirmation for write and exec tools.",
-				},
-				{
-					value: "write",
-					label: "Write",
-					description:
-						"Auto-approve read-only and write tools; require confirmation for exec tools such as bash, eval, browser, and task.",
-				},
-				{
-					value: "yolo",
-					label: "Yolo",
-					description:
-						"Auto-approve read, write, and exec tools. User policy can still require confirmation or block calls.",
-				},
-			],
+				"Whether spawned subagents run under a Guardian reviewer instead of yolo. Off preserves unattended yolo children. Write (recommended) reviews exec-tier calls while ordinary writes stay fast. Ask reviews write- and exec-tier calls. Session switches apply only to subsequently spawned children.",
+			options: GUARDIAN_SUBAGENTS_OPTIONS,
 		},
 	},
 

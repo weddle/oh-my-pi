@@ -567,6 +567,7 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 							kernelOwnerId,
 							signal: combinedSignal,
 							session,
+							context: _ctx,
 							idleTimeoutMs,
 							reset: cell.reset,
 							onChunk: chunk => {

@@ -63,6 +63,23 @@
 - Fixed the browser tool ignoring the url parameter when opening a new tab on an attached browser.
 - Fixed browser automation disrupting attached browsers by adopting the active foreground tab and avoiding raising new tabs during screenshots.
 
+### Added
+
+- Added the Guardian automatic approval reviewer with a unified root **Write / Ask / Approve for me / Yolo** selector across `/settings`, `/guardian`, and `--approval-mode`; **Approve for me** uses Ask's write/exec boundary with Guardian as reviewer. Includes headless auto-review, visible allow and reviewer-selection cards, durable verdict audits, exact-action `/auto-review` appeals, Codex-parity denial breakers, and independent inherited `guardian.subagents` controls.
+- Landed the warm Guardian reviewer runtime: a session-scoped `Agent` with bounded `read`/`grep`/`glob` inspection tools (root-limited to the session's cwd, configured additional directories, and the pending action's own explicit path arguments) and a terminal `guardian_verdict` tool. A first review in a session sends the full transcript and builds the reviewer from scratch; a later review in the same session reuses that warm reviewer's provider-session/prompt-cache identity and receives only the transcript delta, while a concurrent approval that finds it busy runs an ephemeral fork of its last committed state instead of serializing or mutating the trunk. The whole review — every provider turn, inspection call, and forced-verdict correction — now shares Codex's 90-second wall clock, and the durable `guardian-verdict` audit gained `reviewSessionKind`, `transcriptMode`, `actionTruncated`, `inspectionCalls`, `reviewAttempts`, and a bounded masked `inspectionTrace`.
+
+### Changed
+
+- Replaced automatic primary-model fallback when a Guardian reviewer is missing. Interactive sessions now ask whether to use the exact current primary model as the session's reviewer or switch to Ask; headless sessions fail closed with `no-model`.
+- Reconciled the Guardian fork with upstream omp `v17.2.1`, preserving Guardian approval ordering, nested authorization grants, warm reviewer state, session controls, and fork-safe update behavior while adopting the current extension, session, tool-context, and TUI contracts.
+
+- Disabled Guardian core self-update through `omp update`, including `--check` and `--force`, so the fork cannot be replaced by upstream npm, Homebrew, mise, or release binaries. Core updates are now source-managed, upstream startup checks default off, and `omp update -l` remains available for plugins.
+
+- Replaced the ad hoc `xdevApproved` boolean with a general, tier-bounded `ToolApprovalGrant` carried through `AgentToolContext`: an already-authorized root action's inherited grant now covers only a generic same-or-lower-tier prompt for its own descendant call tree, with bounded coverage (first 64 descendant call ids plus an overflow count) recorded to a durable `guardian-approval-coverage` audit entry, while hard denies, explicit per-tool prompts, tool overrides, and provider safety checks stay live. `xd://` dispatch and the JavaScript/Python/Ruby/Julia eval bridges now derive and forward this grant through `deriveChildToolContext()` instead of calling wrapped tools with no context, so direct SDK/programmatic nested dispatch without a trusted parent context fails closed instead of defaulting to `yolo`.
+
+### Fixed
+
+- Stopped a subagent terminally when its Guardian denial breaker trips instead of letting the yield-reminder ladder resume the aborted child.
 ## [17.2.1] - 2026-07-30
 
 ### Added

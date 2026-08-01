@@ -150,4 +150,68 @@ describe("settings layout", () => {
 			group: "Available Tools",
 		});
 	});
+
+	it("exposes one four-choice root approval submenu and hides the internal Guardian fallback", () => {
+		const def = getSettingsForTab("interaction").find(def => def.path === "tools.approvalMode");
+
+		expect(def?.type).toBe("submenu");
+		if (def?.type !== "submenu") throw new Error("tools.approvalMode should render as a submenu");
+		expect(def.group).toBe("Approvals");
+		expect(def.label).toBe("Approval mode");
+		expect(SETTINGS_SCHEMA["tools.approvalMode"].default).toBe("yolo");
+		expect(SETTINGS_SCHEMA["tools.approvalMode"].values).toEqual(["write", "ask", "approve-for-me", "yolo"]);
+		expect(def.options).toEqual([
+			{
+				value: "write",
+				label: "Write",
+				description: "Allow reads and ordinary writes; ask the human before exec-tier calls.",
+			},
+			{
+				value: "ask",
+				label: "Ask",
+				description: "Allow reads; ask the human before write- and exec-tier calls.",
+			},
+			{
+				value: "approve-for-me",
+				label: "Approve for me",
+				description: "Allow reads; have Guardian review write- and exec-tier calls.",
+			},
+			{
+				value: "yolo",
+				label: "Yolo",
+				description: "Allow read-, write-, and exec-tier calls without ordinary approval.",
+			},
+		]);
+		expect(getSettingsForTab("interaction").find(def => def.path === "guardian.mode")).toBeUndefined();
+	});
+
+	it("exposes guardian.subagents as an independent Approvals submenu, default off", () => {
+		const def = getSettingsForTab("interaction").find(def => def.path === "guardian.subagents");
+
+		expect(def?.type).toBe("submenu");
+		if (def?.type !== "submenu") throw new Error("guardian.subagents should render as a submenu");
+		expect(def.group).toBe("Approvals");
+		expect(def.label).toBe("Approve for me on subagents");
+		expect(SETTINGS_SCHEMA["guardian.subagents"].default).toBe("off");
+		expect(SETTINGS_SCHEMA["guardian.subagents"].values).toEqual(["off", "write", "ask"]);
+		expect(def.options).toEqual([
+			{
+				value: "off",
+				label: "Off",
+				description: "Subagents run unattended at yolo, same as no-guardian users today.",
+			},
+			{
+				value: "write",
+				label: "Write (recommended)",
+				description:
+					"Guardian reviews exec-tier child calls such as bash, eval, browser, and task while ordinary writes stay fast.",
+			},
+			{
+				value: "ask",
+				label: "Ask",
+				description: "Guardian reviews write- and exec-tier child calls; read-tier calls remain automatic.",
+			},
+		]);
+		expect(SETTINGS_SCHEMA["guardian.mode"].default).toBe("auto");
+	});
 });

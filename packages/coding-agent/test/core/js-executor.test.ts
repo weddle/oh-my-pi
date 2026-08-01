@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, setDefaultTimeout, vi } from "bun:test";
 import * as path from "node:path";
-import type { AgentTool, AgentToolResult } from "@oh-my-pi/pi-agent-core";
+import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@oh-my-pi/pi-agent-core";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { disposeAllVmContexts } from "@oh-my-pi/pi-coding-agent/eval/js/context-manager";
 import { executeJs, type JsResult } from "@oh-my-pi/pi-coding-agent/eval/js/executor";
@@ -338,14 +338,23 @@ describe("executeJs", () => {
 	});
 
 	it("delegates URI reads through the read tool with positional slicing", async () => {
-		const execute = vi.fn(async (_toolCallId: string, args: unknown): Promise<AgentToolResult> => {
-			const record = args as { path: string };
-			return { content: [{ type: "text", text: record.path.endsWith(":1-1400") ? "wide" : "limited" }] };
-		});
+		const execute = vi.fn(
+			async (
+				_toolCallId: string,
+				args: unknown,
+				_signal?: AbortSignal,
+				_onUpdate?: AgentToolUpdateCallback,
+				_context?: AgentToolContext,
+			): Promise<AgentToolResult> => {
+				const record = args as { path: string };
+				return { content: [{ type: "text", text: record.path.endsWith(":1-1400") ? "wide" : "limited" }] };
+			},
+		);
 		const toolSession: ToolSession = {
 			...session,
 			getToolByName: name => (name === "read" ? createTool("read", execute) : undefined),
 		};
+		const parentContext = { settings: toolSession.settings } as AgentToolContext;
 
 		const result = await executeJs(
 			[
@@ -357,24 +366,24 @@ describe("executeJs", () => {
 				sessionId,
 				session: toolSession,
 				sessionFile,
+				context: parentContext,
 			},
 		);
 
 		expect(result.exitCode).toBe(0);
 		expect(getStatusEvents(result)).toHaveLength(2);
 		expect(getJsonData(result)).toEqual({ wide: "wide", limited: "limited" });
-		expect(execute).toHaveBeenNthCalledWith(
-			1,
-			expect.stringMatching(/^js-read-/),
-			{ path: "artifact://15:raw:1-1400", [INTENT_FIELD]: "js prelude" },
-			expect.any(AbortSignal),
-		);
-		expect(execute).toHaveBeenNthCalledWith(
-			2,
-			expect.stringMatching(/^js-read-/),
-			{ path: "artifact://15:raw:1-2", [INTENT_FIELD]: "js prelude" },
-			expect.any(AbortSignal),
-		);
+		const [firstCall, secondCall] = execute.mock.calls;
+		expect(firstCall?.[0]).toMatch(/^js-read-/);
+		expect(firstCall?.[1]).toEqual({ path: "artifact://15:raw:1-1400", [INTENT_FIELD]: "js prelude" });
+		expect(firstCall?.[2]).toBeInstanceOf(AbortSignal);
+		expect(firstCall?.[3]).toBeUndefined();
+		expect(firstCall?.[4]).toEqual(expect.objectContaining({ settings: toolSession.settings }));
+		expect(secondCall?.[0]).toMatch(/^js-read-/);
+		expect(secondCall?.[1]).toEqual({ path: "artifact://15:raw:1-2", [INTENT_FIELD]: "js prelude" });
+		expect(secondCall?.[2]).toBeInstanceOf(AbortSignal);
+		expect(secondCall?.[3]).toBeUndefined();
+		expect(secondCall?.[4]).toEqual(expect.objectContaining({ settings: toolSession.settings }));
 	});
 
 	it("rejects directory reads from native read()", async () => {
@@ -402,6 +411,7 @@ describe("executeJs", () => {
 			...session,
 			getToolByName: name => (name === "read" ? createTool("read", execute) : undefined),
 		};
+		const parentContext = { settings: toolSession.settings } as AgentToolContext;
 
 		const result = await executeJs(
 			"return { toolResult: await tool.read({ path: 'package.json' }), agentOutput: await output('agent-42') };",
@@ -409,6 +419,7 @@ describe("executeJs", () => {
 				sessionId,
 				session: toolSession,
 				sessionFile,
+				context: parentContext,
 			},
 		);
 
@@ -443,6 +454,7 @@ describe("executeJs", () => {
 			sessionId,
 			session: toolSession,
 			sessionFile,
+			context: { settings: toolSession.settings } as AgentToolContext,
 		});
 
 		expect(result.exitCode).toBe(0);

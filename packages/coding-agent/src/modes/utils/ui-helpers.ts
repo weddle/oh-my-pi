@@ -746,9 +746,9 @@ export class UiHelpers {
 	showNewVersionNotification(newVersion: string): void {
 		const block = new TranscriptBlock();
 		block.addChild(new DynamicBorder(text => theme.fg("warning", text)));
-		const title = "Update Available";
-		const prefix = `New version ${newVersion} is available. Run: `;
-		const command = "omp update";
+		const title = "Upstream Update Available";
+		const prefix = `Upstream omp ${newVersion} is available. Guardian core self-update is disabled; `;
+		const command = "update the fork from source.";
 		block.addChild(
 			new Text(`${title}\n${prefix}${command}`, 1, 0).setStyleFn(
 				() =>

@@ -1,3 +1,4 @@
+import type { AgentToolContext } from "@oh-my-pi/pi-agent-core";
 import { logger, postmortem, Snowflake, workerHostEntry } from "@oh-my-pi/pi-utils";
 import {
 	createWorkerHandle,
@@ -30,6 +31,8 @@ export interface VmRunState {
 	signal?: AbortSignal;
 	onText?: (chunk: string) => void;
 	onDisplay?: (output: JsDisplayOutput) => void;
+	/** Trusted outer eval context carried only through the pending host run. */
+	parentContext?: AgentToolContext;
 }
 
 interface WorkerHandle {
@@ -45,6 +48,7 @@ interface PendingRun {
 	runId: string;
 	runState: VmRunState;
 	toolSession: ToolSession;
+	parentContext: AgentToolContext | undefined;
 	resolve(value: { value: unknown }): void;
 	reject(error: Error): void;
 	toolCalls: Map<string, AbortController>;
@@ -264,6 +268,7 @@ async function runOnce(
 		runId,
 		runState: options.runState,
 		toolSession: options.session,
+		parentContext: options.runState.parentContext,
 		resolve,
 		reject,
 		toolCalls: new Map(),
@@ -474,6 +479,7 @@ async function handleToolCall(session: JsSession, msg: Extract<WorkerOutbound, {
 		const value = await callSessionTool(msg.name, msg.args, {
 			session: pending.toolSession,
 			signal: ctrl.signal,
+			parentContext: pending.parentContext,
 			emitStatus: (event: JsStatusEvent) => pending.runState.onDisplay?.({ type: "status", event }),
 		});
 		safeSend(session, { type: "tool-reply", id: msg.id, reply: { ok: true, value } });

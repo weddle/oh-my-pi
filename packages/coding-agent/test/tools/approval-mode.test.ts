@@ -2,13 +2,15 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentToolContext } from "@oh-my-pi/pi-agent-core";
+import type { AgentToolContext, ToolTier } from "@oh-my-pi/pi-agent-core";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { removeSyncWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
+import { toolTierCovers } from "../../src/tools/approval";
+import { deriveChildToolContext, type ToolApprovalGrant } from "../../src/tools/context";
 
 const BASE_SETTINGS = {
 	"async.enabled": false,
@@ -27,6 +29,69 @@ function textOf(result: { content?: ReadonlyArray<{ type: string; text?: string 
 	}
 	return "";
 }
+
+function approvalGrant(maxTier: ToolTier): ToolApprovalGrant {
+	return {
+		rootToolCallId: "approval-mode-root",
+		parentToolCallId: "approval-mode-root",
+		maxTier,
+		approvalMode: "ask",
+		source: "human",
+		coverage: { coveredCallIds: new Set(), overflowCount: 0 },
+	};
+}
+
+describe("nested approval primitives", () => {
+	it("uses one tier ordering for same-, lower-, and higher-tier coverage", () => {
+		expect(toolTierCovers("read", "read")).toBe(true);
+		expect(toolTierCovers("read", "write")).toBe(false);
+		expect(toolTierCovers("read", "exec")).toBe(false);
+		expect(toolTierCovers("write", "read")).toBe(true);
+		expect(toolTierCovers("write", "write")).toBe(true);
+		expect(toolTierCovers("write", "exec")).toBe(false);
+		expect(toolTierCovers("exec", "read")).toBe(true);
+		expect(toolTierCovers("exec", "write")).toBe(true);
+		expect(toolTierCovers("exec", "exec")).toBe(true);
+	});
+
+	it("derives a child with trusted session services and grant but without outer call authority", () => {
+		const grant = approvalGrant("write");
+		const sessionManager = { getSessionId: () => "nested-session" };
+		const modelRegistry = {};
+		const settings = {};
+		const guardian = {};
+		const parent = {
+			sessionManager,
+			modelRegistry,
+			model: undefined,
+			isIdle: () => false,
+			hasQueuedMessages: () => true,
+			abort: () => undefined,
+			settings,
+			guardian,
+			autoApprove: true,
+			approvalGrant: grant,
+			toolCall: { providerMetadata: { type: "test-only" } },
+			providerSafetyApproved: true,
+		} as unknown as AgentToolContext;
+
+		const child = deriveChildToolContext(parent);
+
+		expect(child).not.toBe(parent);
+		expect(Object.is(child.sessionManager, sessionManager)).toBe(true);
+		expect(Object.is(child.modelRegistry, modelRegistry)).toBe(true);
+		expect(Object.is(child.settings, settings)).toBe(true);
+		expect(Object.is(child.guardian, guardian)).toBe(true);
+		expect(child.autoApprove).toBe(true);
+		expect(child.approvalGrant).toBe(grant);
+		expect(child).not.toHaveProperty("toolCall");
+		expect(child).not.toHaveProperty("providerSafetyApproved");
+	});
+
+	it("fails closed when nested dispatch has no trusted parent context", () => {
+		expect(() => deriveChildToolContext(undefined)).toThrow("Nested tool dispatch requires a trusted parent context");
+	});
+});
 
 describe("tools.approvalMode setting", () => {
 	// The per-tool approval gate (ExtensionToolWrapper) reads approvalMode / tools.approval /
@@ -95,10 +160,10 @@ describe("tools.approvalMode setting", () => {
 		expect(textOf(result)).toContain("ok");
 	});
 
-	it("always-ask mode rejects exec tools when no UI is available", async () => {
-		const settings = approvalSettings({ "tools.approvalMode": "always-ask" });
+	it("ask mode rejects exec tools when no UI is available", async () => {
+		const settings = approvalSettings({ "tools.approvalMode": "ask" });
 		await expect(
-			bashTool().execute("always-ask", { command: "echo blocked" }, undefined, undefined, {
+			bashTool().execute("ask", { command: "echo blocked" }, undefined, undefined, {
 				settings,
 			} as AgentToolContext),
 		).rejects.toThrow(/requires approval but no interactive UI available/);
@@ -106,10 +171,10 @@ describe("tools.approvalMode setting", () => {
 
 	it("per-tool allow overrides are honored in every mode", async () => {
 		const settings = approvalSettings({
-			"tools.approvalMode": "always-ask",
+			"tools.approvalMode": "ask",
 			"tools.approval": { bash: "allow" },
 		});
-		const result = await bashTool().execute("always-ask-allow", { command: "echo allowed" }, undefined, undefined, {
+		const result = await bashTool().execute("ask-allow", { command: "echo allowed" }, undefined, undefined, {
 			settings,
 		} as AgentToolContext);
 		expect(textOf(result)).toContain("allowed");
@@ -157,7 +222,7 @@ describe("tools.approvalMode setting", () => {
 	});
 
 	it("CLI --auto-approve forces yolo mode for non-overriding tool calls", async () => {
-		const settings = approvalSettings({ "tools.approvalMode": "always-ask" });
+		const settings = approvalSettings({ "tools.approvalMode": "ask" });
 		const result = await bashTool().execute("cli-override", { command: "echo override" }, undefined, undefined, {
 			settings,
 			autoApprove: true,
@@ -166,7 +231,7 @@ describe("tools.approvalMode setting", () => {
 	});
 
 	it("CLI --auto-approve also bypasses safety-override patterns", async () => {
-		const settings = approvalSettings({ "tools.approvalMode": "always-ask" });
+		const settings = approvalSettings({ "tools.approvalMode": "ask" });
 		const result = await bashTool().execute(
 			"cli-critical",
 			{ command: "rm -f /tmp/bun-fake-timer-probe.test.ts" },
@@ -180,37 +245,35 @@ describe("tools.approvalMode setting", () => {
 		expect(textOf(result)).toContain("(no output)");
 	});
 
-	it("xd:// dispatch approval (xdevApproved) suppresses the tier-only re-prompt", async () => {
-		// The write tool's outer gate already prompted at the device tool's tier;
-		// without the flag this exact call rejects (see the always-ask test above).
-		const settings = approvalSettings({ "tools.approvalMode": "always-ask" });
-		const result = await bashTool().execute("xdev-tier", { command: "echo dispatched" }, undefined, undefined, {
+	it("a covering grant suppresses the generic tier-only re-prompt", async () => {
+		const settings = approvalSettings({ "tools.approvalMode": "ask" });
+		const result = await bashTool().execute("nested-tier", { command: "echo dispatched" }, undefined, undefined, {
 			settings,
-			xdevApproved: true,
+			approvalGrant: approvalGrant("exec"),
 		} as AgentToolContext);
 		expect(textOf(result)).toContain("dispatched");
 	});
 
-	it("xdevApproved does not bypass explicit per-tool prompt or deny policies", async () => {
+	it("a covering grant does not bypass explicit per-tool prompt or deny policies", async () => {
 		const promptSettings = approvalSettings({
-			"tools.approvalMode": "always-ask",
+			"tools.approvalMode": "ask",
 			"tools.approval": { bash: "prompt" },
 		});
 		await expect(
-			bashTool().execute("xdev-explicit-prompt", { command: "echo blocked" }, undefined, undefined, {
+			bashTool().execute("nested-explicit-prompt", { command: "echo blocked" }, undefined, undefined, {
 				settings: promptSettings,
-				xdevApproved: true,
+				approvalGrant: approvalGrant("exec"),
 			} as AgentToolContext),
 		).rejects.toThrow(/requires approval but no interactive UI available/);
 
 		const denySettings = approvalSettings({
-			"tools.approvalMode": "always-ask",
+			"tools.approvalMode": "ask",
 			"tools.approval": { bash: "deny" },
 		});
 		await expect(
-			bashTool().execute("xdev-denied", { command: "echo blocked" }, undefined, undefined, {
+			bashTool().execute("nested-denied", { command: "echo blocked" }, undefined, undefined, {
 				settings: denySettings,
-				xdevApproved: true,
+				approvalGrant: approvalGrant("exec"),
 			} as AgentToolContext),
 		).rejects.toThrow(/blocked by user policy/);
 	});

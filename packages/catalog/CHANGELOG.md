@@ -23,6 +23,9 @@
 - Fixed Cursor model discovery to correctly expose the 1M-token context window for supported models (including Claude, GPT, Kimi K3, and GLM 5.2+ families) instead of defaulting to 200k.
 - Fixed GitHub Copilot routing for `grok-4.5` to use the correct Responses endpoint instead of the unsupported Chat Completions endpoint.
 
+### Added
+
+- Exposed the authenticated Codex `codex-auto-review` model to the internal catalog when its API metadata marks it supported, while keeping arbitrary hidden account fixtures pruned.
 ## [17.2.1] - 2026-07-30
 
 ### Fixed

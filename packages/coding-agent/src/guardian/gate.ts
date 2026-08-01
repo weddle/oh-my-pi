@@ -1,0 +1,555 @@
+/**
+ * Guardian approval gate: reviewer resolution, appeals, durable audit, visible
+ * decisions, and denial breakers around one session-scoped reviewer runtime.
+ */
+import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { isRecord, logger } from "@oh-my-pi/pi-utils";
+import { getModelMatchPreferences, resolveModelRoleValue } from "../config/model-resolver";
+import type { CustomEntry } from "../session/session-entries";
+import type { ApprovalMode } from "../tools/approval";
+import type { ToolApprovalGrant } from "../tools/context";
+import type { GuardianAppealContext } from "./prompt";
+import { summarizeGuardianAction } from "./prompt";
+import { type GuardianManagerReviewResult, GuardianReviewSessionManager } from "./review-session";
+import {
+	GUARDIAN_APPROVAL_COVERAGE_ENTRY_TYPE,
+	GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE,
+	GUARDIAN_BREAKER_ENTRY_TYPE,
+	GUARDIAN_BREAKER_REASON_PREFIX,
+	GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE,
+	GUARDIAN_VERDICT_ENTRY_TYPE,
+	type GuardianApprovalCoverageAudit,
+	type GuardianBreakerAudit,
+	type GuardianDeniedAction,
+	type GuardianGateDeps,
+	type GuardianOutcome,
+	type GuardianReviewerFallbackDecision,
+	type GuardianReviewerFallbackPrompt,
+	type GuardianReviewPreparation,
+	type GuardianReviewRequest,
+	type GuardianRisk,
+	type GuardianUserAuthorization,
+	type GuardianVerdictAudit,
+} from "./types";
+
+/**
+ * Codex's `codex-auto-review`, the model its guardian policy was tuned against.
+ * Hidden from omp discovery until the catalog allowlists it.
+ */
+export const GUARDIAN_DEFAULT_MODEL = "openai-codex/codex-auto-review";
+
+/** Consecutive real denials that interrupt the run (`guardian/mod.rs:48`). */
+export const GUARDIAN_BREAKER_LIMIT = 3;
+
+/** Rolling review window the denial backstop is measured over (`guardian/mod.rs:50`). */
+export const GUARDIAN_BREAKER_WINDOW_SIZE = 50;
+
+/** Denials inside that window that interrupt the run (`guardian/mod.rs:49`). */
+export const GUARDIAN_BREAKER_WINDOW_LIMIT = 10;
+
+/** Rationale budget for text handed to the primary agent or the UI. */
+export const GUARDIAN_RATIONALE_MAX_CHARS = 300;
+/** Default page size for the denial picker. */
+export const GUARDIAN_RECENT_DENIAL_LIMIT = 10;
+
+/** Argument JSON kept in audit, before masking. */
+const GUARDIAN_ARGS_PREVIEW_MAX_CHARS = 2_000;
+const GUARDIAN_RISKS: Record<string, true> = { low: true, medium: true, high: true, critical: true };
+const GUARDIAN_USER_AUTHORIZATIONS: Record<string, true> = { unknown: true, low: true, medium: true, high: true };
+
+function isGuardianRisk(value: unknown): value is GuardianRisk {
+	return typeof value === "string" && GUARDIAN_RISKS[value] === true;
+}
+
+function isGuardianUserAuthorization(value: unknown): value is GuardianUserAuthorization {
+	return typeof value === "string" && GUARDIAN_USER_AUTHORIZATIONS[value] === true;
+}
+
+/** Recursively key-sort a JSON-shaped value so the hash is order-independent. */
+function canonicalizeJson(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(canonicalizeJson);
+	if (!isRecord(value)) return value;
+	const sorted: Record<string, unknown> = {};
+	for (const key of Object.keys(value).sort()) sorted[key] = canonicalizeJson(value[key]);
+	return sorted;
+}
+
+/**
+ * Fingerprint binding one human appeal to one exact action.
+ *
+ * This is authorization state, not a verdict cache: it never lets a review be
+ * skipped or reused, it only lets the harness prove that the action a human
+ * selected is the action now being reviewed.
+ */
+export function guardianActionHash(
+	toolName: string,
+	resolvedArgs: Record<string, unknown>,
+	approvalMode: ApprovalMode,
+): string {
+	const canonical = JSON.stringify(canonicalizeJson({ approvalMode, resolvedArgs, toolName }));
+	return new Bun.CryptoHasher("sha256").update(canonical).digest("hex");
+}
+
+/** Clamp reviewer prose for the agent and the UI. Audit keeps the full text. */
+export function clampGuardianRationale(rationale: string): string {
+	const trimmed = rationale.trim();
+	if (trimmed.length <= GUARDIAN_RATIONALE_MAX_CHARS) return trimmed;
+	return `${trimmed.slice(0, GUARDIAN_RATIONALE_MAX_CHARS - 1)}…`;
+}
+
+function modelKey(model: Model<Api>): string {
+	return `${model.provider}/${model.id}`;
+}
+
+/**
+ * Recover a denial from a persisted `guardian-verdict` entry.
+ *
+ * Session JSONL is a real boundary — resumed sessions, older schema versions,
+ * hand-edited files — so every field the appeal flow depends on is checked
+ * instead of asserted. A malformed record is simply not appealable.
+ */
+function readDeniedAction(entry: CustomEntry): GuardianDeniedAction | undefined {
+	const data = entry.data;
+	if (!isRecord(data) || data.outcome !== "deny") return undefined;
+	const { reviewId, toolCallId, toolName, actionHash, actionSummary, rationale, risk, userAuthorization } = data;
+	if (typeof reviewId !== "string" || typeof toolName !== "string" || typeof actionHash !== "string") {
+		return undefined;
+	}
+	if (!isGuardianRisk(risk) || !isGuardianUserAuthorization(userAuthorization)) return undefined;
+	return {
+		reviewId,
+		toolCallId: typeof toolCallId === "string" ? toolCallId : "",
+		toolName,
+		actionSummary: typeof actionSummary === "string" ? actionSummary : toolName,
+		actionHash,
+		risk,
+		userAuthorization,
+		rationale: typeof rationale === "string" ? rationale : "",
+		timestamp: entry.timestamp,
+	};
+}
+
+interface GuardianReviewerResolution {
+	model?: Model<Api>;
+	/** `provider/id` when resolved, otherwise the selector that failed to resolve. */
+	selector: string;
+}
+
+interface GuardianAuditDraft {
+	reviewId: string;
+	toolCallId: string;
+	toolName: string;
+	escalationReason?: string;
+	approvalMode: ApprovalMode;
+	argsPreview: string;
+	actionSummary: string;
+	actionHash: string;
+	isSubagent: boolean;
+}
+
+export class GuardianGate {
+	readonly #deps: GuardianGateDeps;
+	readonly #reviewManager: GuardianReviewSessionManager;
+
+	/** Real denials since the last allow, non-denial, or reset. */
+	#consecutiveDenials = 0;
+
+	/**
+	 * Rolling record of the last {@link GUARDIAN_BREAKER_WINDOW_SIZE} reviews,
+	 * `true` for a denial. Non-denials occupy a slot without contributing a
+	 * denial, which is what makes "10 of the last 50 **reviews**" a rolling
+	 * backstop rather than a lifetime denial budget — Codex's
+	 * `record_recent_review` (`guardian/mod.rs:115-126`) behaves the same way.
+	 */
+	readonly #recentReviews: boolean[] = [];
+
+	/** Latched so one wedged reviewer aborts the run once, not once per action. */
+	#breakerTripped = false;
+
+	/** At most one appeal is ever pending, and it survives exactly one match. */
+	#pendingAppeal: GuardianAppealContext | undefined;
+
+	/** Coalesces simultaneous missing-reviewer prompts within one session. */
+	#reviewerPreparation?: Promise<GuardianReviewPreparation>;
+
+	constructor(deps: GuardianGateDeps) {
+		this.#deps = deps;
+		this.#reviewManager = new GuardianReviewSessionManager({
+			sessionManager: deps.sessionManager,
+			obfuscator: deps.obfuscator,
+			isSubagent: deps.isSubagent,
+			getApiKey: (model, providerSessionId) => deps.modelRegistry.getApiKey(model, providerSessionId),
+			createReviewerCapabilities: deps.createReviewerCapabilities,
+			getAdditionalDirectories: deps.getAdditionalDirectories,
+		});
+	}
+	/**
+	 * Whether this surface delegates ordinary approval escalations right now.
+	 *
+	 * Settings are read for every call so `/guardian` mode changes take effect
+	 * immediately. Root `approve-for-me` is a complete approval mode: it creates
+	 * the same write/exec prompts as `ask` and routes them here. Read-tier calls
+	 * remain automatic. Other interactive root modes keep the human reviewer.
+	 *
+	 * Headless roots retain the internal `guardian.mode: auto` fallback for
+	 * automation when Write or Ask produces a prompt. Subagents remain an
+	 * independent axis keyed by `guardian.subagents`; their own approval mode
+	 * determines which tiers escalate.
+	 */
+	isEnabledForSurface(hasUI: boolean): boolean {
+		const { modelRegistry, settings } = this.#deps;
+		if (this.#deps.isSubagent) return settings.get("guardian.subagents") !== "off";
+		if (settings.get("tools.approvalMode") === "approve-for-me") return true;
+		if (settings.get("guardian.mode") === "off") return false;
+		if (hasUI) return false;
+		if (settings.getModelRole("guardian") !== undefined) return true;
+		return modelRegistry.getAvailable().some(model => model.provider === "openai-codex");
+	}
+
+	/**
+	 * Resolve a reviewer before an interactive wrapper starts review.
+	 *
+	 * A missing configured reviewer is never substituted automatically. An
+	 * interactive caller may offer the exact primary model as a session-only
+	 * Guardian role or switch the session to Ask. Without a chooser (headless,
+	 * SDK, or subagent), review proceeds to the ordinary fail-closed `no-model`
+	 * outcome.
+	 */
+	async prepareReviewer(
+		choose?: (prompt: GuardianReviewerFallbackPrompt) => Promise<GuardianReviewerFallbackDecision>,
+	): Promise<GuardianReviewPreparation> {
+		const reviewer = this.#resolveReviewer();
+		if (reviewer.model || !choose) return "guardian";
+		if (this.#reviewerPreparation) return this.#reviewerPreparation;
+
+		const pending = (async (): Promise<GuardianReviewPreparation> => {
+			const primaryModel = this.#deps.getPrimaryModel();
+			const primarySelector = modelKey(primaryModel);
+			const decision = await choose({
+				missingReviewer: reviewer.selector,
+				primaryModel: primarySelector,
+			});
+			if (decision === "use-primary") {
+				this.#deps.settings.overrideModelRoles({ guardian: primarySelector });
+				const content =
+					`Guardian reviewer ${reviewer.selector} is unavailable; ` +
+					`using ${primarySelector} for this session after interactive confirmation.`;
+				logger.warn("guardian: user accepted primary model as reviewer", {
+					missingReviewer: reviewer.selector,
+					substituted: primarySelector,
+				});
+				this.#deps.appendDisplayOnlyMessage(GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE, content, {
+					missingReviewer: reviewer.selector,
+					model: primarySelector,
+					interactive: true,
+				});
+				return "guardian";
+			}
+
+			this.#deps.settings.override("tools.approvalMode", "ask");
+			return "ask";
+		})();
+		this.#reviewerPreparation = pending;
+		try {
+			return await pending;
+		} finally {
+			if (this.#reviewerPreparation === pending) this.#reviewerPreparation = undefined;
+		}
+	}
+
+	/**
+	 * Review one escalated action. Never throws: every failure path is an
+	 * outcome, because the caller's job is to block or proceed, not to unwind.
+	 */
+	async review(req: GuardianReviewRequest): Promise<GuardianOutcome> {
+		const reviewId = crypto.randomUUID();
+		const startedMs = Date.now();
+		const { obfuscator } = this.#deps;
+		const mask = (text: string): string => obfuscator?.obfuscate(text) ?? text;
+		const actionHash = guardianActionHash(req.toolName, req.resolvedArgs, req.approvalMode);
+		const draft: GuardianAuditDraft = {
+			reviewId,
+			toolCallId: req.toolCallId,
+			toolName: req.toolName,
+			escalationReason: req.escalationReason,
+			approvalMode: req.approvalMode,
+			argsPreview: mask(previewArgs(req.resolvedArgs)),
+			actionSummary: mask(summarizeGuardianAction(req.toolName, req.resolvedArgs)),
+			actionHash,
+			isSubagent: this.#deps.isSubagent,
+		};
+		const reviewer = this.#resolveReviewer();
+		const unavailable = (
+			reason: string,
+			details: Partial<
+				Pick<
+					GuardianVerdictAudit,
+					| "attempts"
+					| "durationMs"
+					| "transcriptTruncated"
+					| "transcriptDegraded"
+					| "appealConsumed"
+					| "reviewSessionKind"
+					| "transcriptMode"
+					| "actionTruncated"
+					| "inspectionCalls"
+					| "reviewAttempts"
+					| "inspectionTrace"
+				>
+			> = {},
+		): GuardianOutcome =>
+			this.#finalize(
+				{
+					...draft,
+					outcome: "unavailable",
+					unavailableReason: mask(reason),
+					model: reviewer.selector,
+					degradedModel: false,
+					durationMs: details.durationMs ?? Date.now() - startedMs,
+					transcriptTruncated: details.transcriptTruncated ?? false,
+					transcriptDegraded: details.transcriptDegraded ?? false,
+					attempts: details.attempts ?? 0,
+					appealConsumed: details.appealConsumed ?? false,
+					reviewSessionKind: details.reviewSessionKind,
+					transcriptMode: details.transcriptMode,
+					actionTruncated: details.actionTruncated,
+					inspectionCalls: details.inspectionCalls,
+					reviewAttempts: details.reviewAttempts,
+					inspectionTrace: details.inspectionTrace,
+					isSubagent: draft.isSubagent,
+				},
+				{ kind: "unavailable", reason: mask(reason), reviewId },
+			);
+
+		const model = reviewer.model;
+		if (!model) return unavailable("no-model");
+
+		// Consume a matching appeal before review starts: timeout/cancellation must
+		// never leave one-use authorization armed for a later action.
+		const appeal = this.#consumeAppeal(actionHash);
+		let result: GuardianManagerReviewResult;
+		try {
+			result = await this.#reviewManager.review({ request: req, model, actionHash, appeal });
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			return unavailable(`reviewer-error: ${reason}`, { appealConsumed: appeal !== undefined });
+		}
+		const auditDetails = {
+			model: reviewer.selector,
+			degradedModel: false,
+			durationMs: result.stats.durationMs,
+			transcriptTruncated: result.transcriptTruncated,
+			transcriptDegraded: result.transcriptDegraded,
+			attempts: result.stats.providerTurns,
+			appealConsumed: appeal !== undefined,
+			reviewSessionKind: result.reviewSessionKind,
+			transcriptMode: result.transcriptMode,
+			actionTruncated: result.actionTruncated,
+			inspectionCalls: result.stats.inspectionCalls,
+			reviewAttempts: result.stats.reviewAttempts,
+			inspectionTrace: result.stats.inspectionTrace,
+		};
+		const verdict = result.verdict;
+		if (!verdict) {
+			return unavailable(result.failure?.reason ?? "reviewer-unavailable", auditDetails);
+		}
+		const rationale = mask(verdict.rationale);
+		return this.#finalize(
+			{
+				...draft,
+				...auditDetails,
+				outcome: verdict.outcome,
+				risk: verdict.risk_level,
+				userAuthorization: verdict.user_authorization,
+				rationale,
+			},
+			{
+				kind: verdict.outcome,
+				risk: verdict.risk_level,
+				userAuthorization: verdict.user_authorization,
+				rationale: clampGuardianRationale(rationale),
+				reviewId,
+			},
+		);
+	}
+
+	/** Denials still reachable on the active branch, newest first. */
+	listRecentDenials(limit: number = GUARDIAN_RECENT_DENIAL_LIMIT): GuardianDeniedAction[] {
+		const denials: GuardianDeniedAction[] = [];
+		if (limit <= 0) return denials;
+		for (const denial of this.#reachableDenials()) {
+			denials.push(denial);
+			if (denials.length >= limit) break;
+		}
+		return denials;
+	}
+
+	/**
+	 * Arm one exact-action appeal for a reachable denial.
+	 *
+	 * This never runs the action and never approves it. The next review of that
+	 * exact fingerprint gets an elevated-authorization block and is decided by
+	 * the guardian again, under the vendored policy's post-denial rule.
+	 */
+	authorizeRetry(reviewId: string): GuardianDeniedAction | undefined {
+		for (const denial of this.#reachableDenials()) {
+			if (denial.reviewId !== reviewId) continue;
+			this.#pendingAppeal = {
+				reviewId: denial.reviewId,
+				actionHash: denial.actionHash,
+				actionSummary: denial.actionSummary,
+			};
+			return denial;
+		}
+		return undefined;
+	}
+
+	/** Revoke an appeal whose user-visible retry request could not be delivered. */
+	clearPendingAppeal(): void {
+		this.#pendingAppeal = undefined;
+	}
+
+	/**
+	 * Drop authorization and breaker state at a history rewrite. Audit entries
+	 * are append-only and stay: an appeal selected on one branch must not
+	 * authorize an action on another, but the record of it still happened.
+	 * Model-degradation announcements remain latched across rewrites because
+	 * they describe the session's reviewer substitution, not branch state.
+	 */
+	reset(): void {
+		this.#consecutiveDenials = 0;
+		this.#recentReviews.length = 0;
+		this.#breakerTripped = false;
+		this.#pendingAppeal = undefined;
+		this.#reviewManager.reset();
+	}
+
+	/** Persist bounded nested-call coverage after an auto-approved root finishes. */
+	recordApprovalCoverage(grant: ToolApprovalGrant): void {
+		if (grant.source !== "guardian") return;
+		const coveredCallIds = [...grant.coverage.coveredCallIds];
+		const audit: GuardianApprovalCoverageAudit = {
+			rootToolCallId: grant.rootToolCallId,
+			coveredCallIds,
+			coveredCallCount: coveredCallIds.length + grant.coverage.overflowCount,
+			overflowCount: grant.coverage.overflowCount,
+		};
+		this.#deps.sessionManager.appendCustomEntry(GUARDIAN_APPROVAL_COVERAGE_ENTRY_TYPE, audit);
+	}
+
+	*#reachableDenials(): Generator<GuardianDeniedAction> {
+		const branch = this.#deps.sessionManager.getBranch();
+		for (let i = branch.length - 1; i >= 0; i--) {
+			const entry = branch[i];
+			if (entry.type !== "custom" || entry.customType !== GUARDIAN_VERDICT_ENTRY_TYPE) continue;
+			const denial = readDeniedAction(entry);
+			if (denial) yield denial;
+		}
+	}
+
+	#consumeAppeal(actionHash: string): GuardianAppealContext | undefined {
+		const pending = this.#pendingAppeal;
+		if (!pending || pending.actionHash !== actionHash) return undefined;
+		this.#pendingAppeal = undefined;
+		return pending;
+	}
+
+	/**
+	 * Resolve the reviewer for this call.
+	 *
+	 * Deliberately not `resolveAdvisorRoleSelection` and deliberately not
+	 * `formatModelRoleAlias("guardian")`: alias resolution owns built-in priority
+	 * defaults (`model-resolver.ts:960-968`), which is the wrong abstraction for
+	 * a role whose entire contract is "no substitution for an explicit choice".
+	 */
+	#resolveReviewer(): GuardianReviewerResolution {
+		const { modelRegistry, settings } = this.#deps;
+		const availableModels = modelRegistry.getAvailable();
+		const matchPreferences = getModelMatchPreferences(settings);
+
+		const explicitRole = settings.getModelRole("guardian");
+		if (explicitRole !== undefined) {
+			const model = resolveModelRoleValue(explicitRole, availableModels, { settings, matchPreferences }).model;
+			return model ? { model, selector: modelKey(model) } : { selector: explicitRole };
+		}
+
+		const preferred = resolveModelRoleValue(GUARDIAN_DEFAULT_MODEL, availableModels, {
+			settings,
+			matchPreferences,
+		}).model;
+		if (preferred) return { model: preferred, selector: modelKey(preferred) };
+
+		return { selector: GUARDIAN_DEFAULT_MODEL };
+	}
+
+	/** Steps 5-7: breakers, then durable audit, then the visible approval card. */
+	#finalize(audit: GuardianVerdictAudit, outcome: GuardianOutcome): GuardianOutcome {
+		if (outcome.kind === "deny") this.#recordDenial(audit);
+		else this.#recordNonDenial();
+
+		this.#deps.sessionManager.appendCustomEntry(GUARDIAN_VERDICT_ENTRY_TYPE, audit);
+
+		if (outcome.kind === "allow") {
+			const content =
+				`✔ Auto-reviewer approved omp to run ${audit.actionSummary} this time ` +
+				`(risk: ${outcome.risk}, user authorization: ${outcome.userAuthorization})`;
+			this.#deps.appendDisplayOnlyMessage(GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE, content, {
+				reviewId: outcome.reviewId,
+				toolCallId: audit.toolCallId,
+				toolName: audit.toolName,
+				risk: outcome.risk,
+				userAuthorization: outcome.userAuthorization,
+				rationale: outcome.rationale,
+				actionHash: audit.actionHash,
+				model: audit.model,
+				degradedModel: audit.degradedModel,
+			});
+		}
+		return outcome;
+	}
+
+	#recordDenial(audit: GuardianVerdictAudit): void {
+		this.#consecutiveDenials++;
+		this.#pushReview(true);
+		const windowDenials = this.#recentReviews.reduce((count, denied) => count + (denied ? 1 : 0), 0);
+		if (this.#breakerTripped) return;
+		if (this.#consecutiveDenials < GUARDIAN_BREAKER_LIMIT && windowDenials < GUARDIAN_BREAKER_WINDOW_LIMIT) return;
+
+		this.#breakerTripped = true;
+		const reason =
+			`${GUARDIAN_BREAKER_REASON_PREFIX} ${this.#consecutiveDenials} consecutive denials, ` +
+			`${windowDenials} of the last ${this.#recentReviews.length} reviews denied.`;
+		const breaker: GuardianBreakerAudit = {
+			reviewId: audit.reviewId,
+			reason,
+			consecutiveDenials: this.#consecutiveDenials,
+			windowDenials,
+			windowSize: this.#recentReviews.length,
+		};
+		this.#deps.sessionManager.appendCustomEntry(GUARDIAN_BREAKER_ENTRY_TYPE, breaker);
+		this.#deps.abortSession(reason);
+	}
+
+	/**
+	 * Codex's `record_guardian_non_denial`, copied deliberately — hiccup-reset
+	 * weakness and all. An allow, a runtime `unavailable`, or a caller
+	 * cancellation resets the consecutive streak and contributes no denial to the
+	 * rolling window, so a wedged provider can never trip the breaker.
+	 */
+	#recordNonDenial(): void {
+		this.#consecutiveDenials = 0;
+		this.#pushReview(false);
+	}
+
+	#pushReview(denied: boolean): void {
+		this.#recentReviews.push(denied);
+		if (this.#recentReviews.length > GUARDIAN_BREAKER_WINDOW_SIZE) this.#recentReviews.shift();
+	}
+}
+
+function previewArgs(resolvedArgs: Record<string, unknown>): string {
+	const json = JSON.stringify(resolvedArgs);
+	return json.length > GUARDIAN_ARGS_PREVIEW_MAX_CHARS
+		? `${json.slice(0, GUARDIAN_ARGS_PREVIEW_MAX_CHARS - 1)}…`
+		: json;
+}

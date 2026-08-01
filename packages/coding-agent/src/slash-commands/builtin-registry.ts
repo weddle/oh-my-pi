@@ -17,6 +17,11 @@ import { applyProviderGlobalsFromSettings } from "../config/provider-globals";
 import type { SettingPath, SettingValue } from "../config/settings";
 import { settings } from "../config/settings";
 import {
+	GUARDIAN_SUBAGENTS_OPTIONS,
+	type GuardianSubagentsMode,
+	ROOT_APPROVAL_MODE_OPTIONS,
+} from "../config/settings-schema";
+import {
 	clearPluginRootsAndCaches,
 	resolveActiveProjectRegistryPath,
 	resolveOrDefaultProjectRegistryPath,
@@ -44,6 +49,7 @@ import type { SessionOAuthAccountList } from "../session/agent-session-types";
 import { COMPACT_MODES, parseCompactArgs } from "../session/compact-modes";
 import { resolveResumableSession } from "../session/session-listing";
 import { formatShakeSummary, type ShakeMode } from "../session/shake-types";
+import type { ApprovalMode } from "../tools/approval";
 import type { ComputerTool } from "../tools/computer";
 import { computerExposureMode } from "../tools/computer/exposure";
 import { expandTilde, resolveToCwd } from "../tools/path-utils";
@@ -59,6 +65,14 @@ import type { InspectImageMode } from "../utils/inspect-image-mode";
 import { CollabQrCodeComponent } from "./helpers/collab-qrcode";
 import { buildContextReportText } from "./helpers/context-report";
 import { formatDuration } from "./helpers/format";
+import {
+	formatGuardianDenialList,
+	formatGuardianSubagentsStatus,
+	formatRootApprovalModeStatus,
+	isGuardianSubagentsMode,
+	isRootApprovalMode,
+	reportGuardianDenialSelection,
+} from "./helpers/guardian";
 import { createMarketplaceManager } from "./helpers/marketplace-manager";
 import { handleMcpAcp } from "./helpers/mcp";
 import { commandConsumed, errorMessage, parseSlashCommand, parseSubcommand, usage } from "./helpers/parse";
@@ -153,6 +167,25 @@ async function applyComputerUseToggle(session: AgentSession, enable: boolean): P
 	return enable
 		? `Computer use enabled for this session. ${formatComputerUseStatus(session)}`
 		: "Computer use disabled for this session.";
+}
+
+/**
+ * Apply a session-scoped root approval switch. The runtime-override layer
+ * changes the active session immediately; `/settings` alone owns persistence.
+ */
+function applyRootApprovalMode(session: AgentSession, mode: ApprovalMode): void {
+	session.settings.override("tools.approvalMode", mode);
+}
+
+/**
+ * Apply a session-scoped guardian-subagents switch through the same
+ * runtime-override layer. Children already running
+ * keep the settings snapshot `createSubagentSettings` captured at spawn time
+ * (`task/executor.ts`); only children spawned after this call see the new
+ * value.
+ */
+function applyGuardianSubagentsMode(session: AgentSession, mode: GuardianSubagentsMode): void {
+	session.settings.override("guardian.subagents", mode);
 }
 
 /** Session-effective `/vision status` line. */
@@ -699,6 +732,164 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 			}
 			runtime.ctx.showStatus("Usage: /computer [on|off|status]");
 			runtime.ctx.editor.setText("");
+		},
+	},
+	{
+		name: "guardian",
+		description: "Choose the root approval mode or configure Guardian for subsequently spawned subagents",
+		acpInputHint: "[write|ask|approve-for-me|yolo|status|subagents [off|write|ask|status]]",
+		subcommands: [
+			...ROOT_APPROVAL_MODE_OPTIONS.map(option => ({
+				name: option.value,
+				description: option.description ?? "",
+			})),
+			{ name: "status", description: "Show the active root approval mode for this session" },
+			{
+				name: "subagents",
+				description: "Configure Guardian for subagents spawned after the switch",
+				usage: "[off|write|ask|status]",
+			},
+		],
+		allowArgs: true,
+		getTuiAutocompleteDescription: runtime =>
+			`Approval mode: ${runtime.ctx.session.settings.get("tools.approvalMode")}`,
+		handle: async (command, runtime) => {
+			const { verb, rest } = parseSubcommand(command.args);
+			if (verb === "subagents") {
+				const { verb: subVerb } = parseSubcommand(rest);
+				if (!subVerb || subVerb === "status") {
+					await runtime.output(formatGuardianSubagentsStatus(runtime.session.settings.get("guardian.subagents")));
+					return commandConsumed();
+				}
+				if (!isGuardianSubagentsMode(subVerb)) {
+					return usage("Usage: /guardian subagents [off|write|ask|status]", runtime);
+				}
+				applyGuardianSubagentsMode(runtime.session, subVerb);
+				await runtime.output(formatGuardianSubagentsStatus(subVerb));
+				await runtime.notifyConfigChanged?.();
+				return commandConsumed();
+			}
+			if (!verb || verb === "status") {
+				await runtime.output(formatRootApprovalModeStatus(runtime.session.settings.get("tools.approvalMode")));
+				return commandConsumed();
+			}
+			if (!isRootApprovalMode(verb)) {
+				return usage("Usage: /guardian [write|ask|approve-for-me|yolo|status|subagents]", runtime);
+			}
+			applyRootApprovalMode(runtime.session, verb);
+			await runtime.output(formatRootApprovalModeStatus(verb));
+			await runtime.notifyConfigChanged?.();
+			return commandConsumed();
+		},
+		handleTui: async (command, runtime) => {
+			const ctx = runtime.ctx;
+			const { verb, rest } = parseSubcommand(command.args);
+			if (verb === "subagents") {
+				const { verb: subVerb } = parseSubcommand(rest);
+				if (!subVerb) {
+					const items = GUARDIAN_SUBAGENTS_OPTIONS.map(option => ({
+						label: option.label,
+						description: option.description,
+					}));
+					const choice = await ctx.showHookSelector("Guardian approvals for subagents", items);
+					ctx.editor.setText("");
+					if (!choice) return;
+					const selected = GUARDIAN_SUBAGENTS_OPTIONS.find(option => option.label === choice);
+					if (!selected) return;
+					applyGuardianSubagentsMode(ctx.session, selected.value);
+					ctx.showStatus(formatGuardianSubagentsStatus(selected.value));
+					return;
+				}
+				if (subVerb === "status") {
+					ctx.showStatus(formatGuardianSubagentsStatus(ctx.session.settings.get("guardian.subagents")));
+					ctx.editor.setText("");
+					return;
+				}
+				if (!isGuardianSubagentsMode(subVerb)) {
+					ctx.showStatus("Usage: /guardian subagents [off|write|ask|status]");
+					ctx.editor.setText("");
+					return;
+				}
+				applyGuardianSubagentsMode(ctx.session, subVerb);
+				ctx.showStatus(formatGuardianSubagentsStatus(subVerb));
+				ctx.editor.setText("");
+				return;
+			}
+			if (!verb) {
+				const items = ROOT_APPROVAL_MODE_OPTIONS.map(option => ({
+					label: option.label,
+					description: option.description,
+				}));
+				const choice = await ctx.showHookSelector("Approval mode", items);
+				ctx.editor.setText("");
+				if (!choice) return;
+				const selected = ROOT_APPROVAL_MODE_OPTIONS.find(option => option.label === choice);
+				if (!selected) return;
+				applyRootApprovalMode(ctx.session, selected.value);
+				ctx.showStatus(formatRootApprovalModeStatus(selected.value));
+				return;
+			}
+			if (verb === "status") {
+				ctx.showStatus(formatRootApprovalModeStatus(ctx.session.settings.get("tools.approvalMode")));
+				ctx.editor.setText("");
+				return;
+			}
+			if (!isRootApprovalMode(verb)) {
+				ctx.showStatus("Usage: /guardian [write|ask|approve-for-me|yolo|status|subagents]");
+				ctx.editor.setText("");
+				return;
+			}
+			applyRootApprovalMode(ctx.session, verb);
+			ctx.showStatus(formatRootApprovalModeStatus(verb));
+			ctx.editor.setText("");
+		},
+	},
+	{
+		name: "auto-review",
+		description: "Select a guardian denial for one elevated re-review",
+		inlineHint: "[review-id]",
+		allowArgs: true,
+		handle: async (command, runtime) => {
+			const reviewId = command.args.trim();
+			if (!reviewId) {
+				await runtime.output(formatGuardianDenialList(runtime.session.listRecentGuardianDenials()));
+				return commandConsumed();
+			}
+			await reportGuardianDenialSelection(runtime.session, reviewId, runtime.output);
+			return commandConsumed();
+		},
+		handleTui: async (command, runtime) => {
+			const ctx = runtime.ctx;
+			const reviewId = command.args.trim();
+			if (!reviewId) {
+				const denials = ctx.session.listRecentGuardianDenials();
+				if (denials.length === 0) {
+					ctx.showStatus("No reachable guardian denials on this branch.");
+					ctx.editor.setText("");
+					return;
+				}
+				// The trailing id fragment keeps rows unique — and round-trippable
+				// from the selector's chosen label back to the source denial — even
+				// when two denials share an action summary. Built once per denial so
+				// the item shown and the lookup key can never drift apart.
+				const rows = denials.map(denial => ({
+					denial,
+					label: `${denial.toolName}: ${denial.actionSummary} (${denial.reviewId.slice(0, 8)})`,
+				}));
+				const items = rows.map(row => ({
+					label: row.label,
+					description: `risk: ${row.denial.risk} · authorization: ${row.denial.userAuthorization} · ${row.denial.rationale}`,
+				}));
+				const choice = await ctx.showHookSelector("Select a guardian denial to re-review", items);
+				ctx.editor.setText("");
+				if (!choice) return;
+				const selected = rows.find(row => row.label === choice)?.denial;
+				if (!selected) return;
+				await reportGuardianDenialSelection(ctx.session, selected.reviewId, text => ctx.showStatus(text));
+				return;
+			}
+			await reportGuardianDenialSelection(ctx.session, reviewId, text => ctx.showStatus(text));
+			ctx.editor.setText("");
 		},
 	},
 	{

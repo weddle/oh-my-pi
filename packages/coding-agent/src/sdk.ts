@@ -99,6 +99,8 @@ import {
 	setActiveSkills,
 } from "./extensibility/skills";
 import { type FileSlashCommand, loadSlashCommands as loadSlashCommandsInternal } from "./extensibility/slash-commands";
+import { GuardianGate } from "./guardian/gate";
+import { createGuardianReviewerToolset } from "./guardian/reviewer-tools";
 import type { HindsightSessionState } from "./hindsight/state";
 import { LocalProtocolHandler, type LocalProtocolOptions } from "./internal-urls";
 import { LSP_STARTUP_EVENT_CHANNEL, type LspStartupEvent } from "./lsp/startup-events";
@@ -2558,6 +2560,49 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			void extensionRunner.emitCredentialDisabled(event);
 		}
 
+		// One gate per session, constructed unconditionally. A construction-time
+		// `settings.get("guardian.mode")` check would make the runtime `/guardian`
+		// picker inert for the rest of the run; enablement is decided per approval
+		// call by `isEnabledForSurface`, which re-reads the live settings.
+		const guardian = new GuardianGate({
+			settings,
+			modelRegistry,
+			sessionManager,
+			// Live and lazy: when a configured reviewer is missing, the
+			// interactive fallback prompt must name the current primary model
+			// rather than a construction-time capture. This is the same value
+			// `AgentSession.model` exposes.
+			getPrimaryModel: () => agent.state.model,
+			obfuscator,
+			createReviewerCapabilities: async (reviewerModel, request) => {
+				const toolset = await createGuardianReviewerToolset({
+					toolSession,
+					model: reviewerModel,
+					request,
+					obfuscator,
+				});
+				return {
+					tools: toolset.tools,
+					toolNames: toolset.toolNames,
+					capabilityText: toolset.capabilityText,
+					reuseRoots: toolset.reuseRoots,
+				};
+			},
+			getAdditionalDirectories: () => sessionManager.getAdditionalDirectories(),
+			abortSession: reason => {
+				void session.abort({ reason });
+			},
+			appendDisplayOnlyMessage: (customType, content, details) => {
+				session.appendDisplayOnlyCustomMessage(customType, content, details);
+			},
+			// `CreateAgentSessionOptions.taskDepth` already carries subagent depth;
+			// a separate `isSubagentSession` option would be a second source of truth.
+			isSubagent: (options.taskDepth ?? 0) > 0,
+		});
+
+		// `ToolContextStore` requires `guardian` on its base context, so a dropped
+		// or renamed field here is a compile error rather than an undefined gate at
+		// approval time. Left inferred so that guarantee stays with the store.
 		const getSessionContext = () => ({
 			sessionManager,
 			modelRegistry,
@@ -2570,6 +2615,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			settings,
 			localProtocolOptions,
 			autoApprove: options.autoApprove ?? false,
+			guardian,
 		});
 		const toolContextStore = new ToolContextStore(getSessionContext);
 		// Native built-in implementations backing same-tool `ctx.invokeTool`, so a tool that
@@ -3393,6 +3439,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			// resource frame would otherwise report every server as empty.
 			advisorMcpResources: cursorMcpResources,
 			titleSystemPrompt: options.titleSystemPrompt,
+			guardian,
 		});
 		hasSession = true;
 		session.yieldQueue.register<McpNotificationEntry>("mcp-notification", {

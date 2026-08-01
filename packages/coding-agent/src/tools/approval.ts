@@ -11,7 +11,8 @@ import type { AgentTool, ToolApprovalDecision, ToolTier } from "@oh-my-pi/pi-age
 export type { ToolApproval, ToolApprovalDecision, ToolTier } from "@oh-my-pi/pi-agent-core";
 
 export type ApprovalPolicy = "allow" | "deny" | "prompt";
-export type ApprovalMode = "always-ask" | "write" | "yolo";
+export const APPROVAL_MODE_VALUES = ["write", "ask", "approve-for-me", "yolo"] as const;
+export type ApprovalMode = (typeof APPROVAL_MODE_VALUES)[number];
 
 type ApprovalSubject = Pick<AgentTool, "name" | "approval" | "formatApprovalDetails">;
 
@@ -33,8 +34,9 @@ const TIER_RANK: Record<ToolTier, number> = {
 };
 
 const APPROVAL_MODE_MAX_TIER: Record<ApprovalMode, ToolTier> = {
-	"always-ask": "read",
 	write: "write",
+	ask: "read",
+	"approve-for-me": "read",
 	yolo: "exec",
 };
 
@@ -92,8 +94,9 @@ export function resolveToolTier(tool: ApprovalSubject, args: unknown): ToolTier 
 	return getToolDecision(tool, args).tier;
 }
 
-function modeApprovesTier(mode: ApprovalMode, tier: ToolTier): boolean {
-	return TIER_RANK[tier] <= TIER_RANK[APPROVAL_MODE_MAX_TIER[mode]];
+/** Return whether an authorized tier covers a requested same-or-lower tier. */
+export function toolTierCovers(grantTier: ToolTier, requestedTier: ToolTier): boolean {
+	return TIER_RANK[requestedTier] <= TIER_RANK[grantTier];
 }
 
 /**
@@ -171,7 +174,7 @@ export function resolveApproval(
 		return { policy: userPolicy, tier: decision.tier, override: false, source: "user" };
 	}
 
-	if (modeApprovesTier(mode, decision.tier)) {
+	if (toolTierCovers(APPROVAL_MODE_MAX_TIER[mode], decision.tier)) {
 		return { policy: "allow", tier: decision.tier, override: false, source: "mode" };
 	}
 

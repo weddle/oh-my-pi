@@ -484,7 +484,7 @@ tools:
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `tools.approvalMode` | enum | `yolo` | `always-ask` (auto-approve read-only), `write` (auto-approve read + workspace-write), `yolo` (auto-approve all tiers). `--approval-mode` and `--auto-approve`/`--yolo` override per run. |
+| `tools.approvalMode` | enum | `yolo` | `write` (auto-approve read + write; ask a human for exec), `ask` (auto-approve read; ask a human for write + exec), `approve-for-me` (the Ask boundary reviewed by Guardian), or `yolo` (auto-approve all tiers). `/guardian`, `--approval-mode`, and `--auto-approve`/`--yolo` override per run. |
 | `tools.approval` | record | `{}` | Per-tool policy keyed by tool name; each value is `allow`, `deny`, or `prompt`. e.g. `omp config set tools.approval '{"bash":"prompt"}'`. |
 | `tools.maxTimeout` | number | `0` | Max tool runtime in seconds; `0` = no cap. |
 | `tools.intentTracing` | boolean | `true` | Record per-call intent strings. |
@@ -493,6 +493,15 @@ tools:
 | `tools.artifactHeadBytes` | number | `20` | KB of head kept inline on spill; `0` = tail-only. |
 | `tools.artifactTailBytes` | number | `20` | KB of tail kept inline on spill. |
 | `tools.artifactTailLines` | number | `500` | Max tail lines kept inline on spill. |
+
+Approval modes preserve normal interactive omp semantics: `write` asks a human
+for exec-tier calls, while `ask` asks for write- and exec-tier calls. On a
+headless surface those prompts have no human recipient. When a Guardian reviewer
+is configured, omp routes the same escalation to Guardian instead of blocking;
+it does not widen what is automatically approved. This differs from `yolo`,
+which removes the escalation entirely and therefore normally gives Guardian
+nothing to review. See [Tool approval mode](approval-mode.md) for the complete
+mapping and failure behavior.
 
 Individual built-in tools are toggled by their own keys, e.g. `bash.enabled`, `launch.enabled`, `eval.py`, `eval.js`, `glob.enabled`, `grep.enabled`, `fetch.enabled`, `browser.enabled`, `computer.enabled`, `astEdit.enabled`, `astGrep.enabled`, and `web_search.enabled`. The `inspect_image` tool is controlled by the tri-state `inspect_image.mode` (`auto`|`on`|`off`, default `auto`): `auto` exposes it only when the active model lacks native image input, and the `/vision` slash command overrides the mode per session.
 

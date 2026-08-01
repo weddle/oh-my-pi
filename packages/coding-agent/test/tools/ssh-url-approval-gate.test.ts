@@ -66,7 +66,7 @@ describe("ssh:// tools are exec-gated through the production approval wrapper", 
 		return found;
 	}
 
-	function ctx(approvalMode: "always-ask" | "write"): AgentToolContext {
+	function ctx(approvalMode: "ask" | "write"): AgentToolContext {
 		return {
 			settings: Settings.isolated({ ...BASE_SETTINGS, "tools.approvalMode": approvalMode }),
 		} as AgentToolContext;
@@ -74,15 +74,9 @@ describe("ssh:// tools are exec-gated through the production approval wrapper", 
 
 	it("read: ssh:// requires approval (exec), a local path runs (read)", async () => {
 		await expect(
-			tool("read").execute(
-				"r-ssh",
-				{ path: "ssh://localhost/etc/hostname" },
-				undefined,
-				undefined,
-				ctx("always-ask"),
-			),
+			tool("read").execute("r-ssh", { path: "ssh://localhost/etc/hostname" }, undefined, undefined, ctx("ask")),
 		).rejects.toThrow(APPROVAL_RE);
-		const ok = await tool("read").execute("r-local", { path: "local.txt" }, undefined, undefined, ctx("always-ask"));
+		const ok = await tool("read").execute("r-local", { path: "local.txt" }, undefined, undefined, ctx("ask"));
 		expect(JSON.stringify(ok.content)).toContain("hello-local");
 	});
 
@@ -94,7 +88,7 @@ describe("ssh:// tools are exec-gated through the production approval wrapper", 
 				{ pattern: "x", paths: "local.txt,ssh://localhost/etc/hosts" },
 				undefined,
 				undefined,
-				ctx("always-ask"),
+				ctx("ask"),
 			),
 		).rejects.toThrow(APPROVAL_RE);
 		const ok = await tool("grep").execute(
@@ -102,7 +96,7 @@ describe("ssh:// tools are exec-gated through the production approval wrapper", 
 			{ pattern: "hello", path: "." },
 			undefined,
 			undefined,
-			ctx("always-ask"),
+			ctx("ask"),
 		);
 		expect(ok).toBeDefined();
 	});

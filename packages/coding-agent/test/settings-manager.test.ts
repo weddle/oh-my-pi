@@ -409,6 +409,12 @@ describe("Settings", () => {
 			expect(getDefault("startup.showSplash")).toBe(false);
 		});
 
+		it("keeps upstream release checks disabled in the Guardian fork", async () => {
+			const settings = await Settings.init({ cwd: projectDir, agentDir });
+			expect(settings.get("startup.checkUpdate")).toBe(false);
+			expect(getDefault("startup.checkUpdate")).toBe(false);
+		});
+
 		it("defaults provider in-flight request limits to an empty map", async () => {
 			const settings = Settings.isolated();
 			expect(settings.get("providers.maxInFlightRequests")).toEqual({});
@@ -1367,6 +1373,80 @@ describe("Settings", () => {
 					Settings.init({ cwd: projectDir, agentDir, inMemory: true, configFiles: [overlayPath] }),
 				).rejects.toThrow("Provider request limits must be positive numbers: umans");
 			});
+		});
+	});
+
+	describe("tools.approvalMode", () => {
+		it("defaults to yolo and only settings.set persists a mode switch", async () => {
+			const configuredSettings = await Settings.init({ cwd: projectDir, agentDir });
+			expect(configuredSettings.get("tools.approvalMode")).toBe("yolo");
+
+			configuredSettings.override("tools.approvalMode", "approve-for-me");
+			expect(configuredSettings.get("tools.approvalMode")).toBe("approve-for-me");
+			await configuredSettings.flush();
+			expect((await readSettings()).tools).toBeUndefined();
+
+			configuredSettings.clearOverride("tools.approvalMode");
+			expect(configuredSettings.get("tools.approvalMode")).toBe("yolo");
+
+			configuredSettings.set("tools.approvalMode", "ask");
+			expect(configuredSettings.get("tools.approvalMode")).toBe("ask");
+			await configuredSettings.flush();
+			expect((await readSettings()).tools).toEqual({ approvalMode: "ask" });
+		});
+
+		it("persists approve-for-me across a fresh reload", async () => {
+			const first = await Settings.init({ cwd: projectDir, agentDir });
+			first.set("tools.approvalMode", "approve-for-me");
+			await first.flush();
+
+			const reloaded = await Settings.init({ cwd: projectDir, agentDir });
+			expect(reloaded.get("tools.approvalMode")).toBe("approve-for-me");
+		});
+	});
+
+	describe("guardian.subagents", () => {
+		it("defaults to off and never writes to disk from a runtime override — only settings.set (/settings) persists", async () => {
+			const configuredSettings = await Settings.init({ cwd: projectDir, agentDir });
+			expect(configuredSettings.get("guardian.subagents")).toBe("off");
+
+			configuredSettings.override("guardian.subagents", "write");
+			expect(configuredSettings.get("guardian.subagents")).toBe("write");
+			await configuredSettings.flush();
+			expect((await readSettings()).guardian).toBeUndefined();
+
+			configuredSettings.clearOverride("guardian.subagents");
+			expect(configuredSettings.get("guardian.subagents")).toBe("off");
+
+			configuredSettings.set("guardian.subagents", "ask");
+			expect(configuredSettings.get("guardian.subagents")).toBe("ask");
+			await configuredSettings.flush();
+			expect((await readSettings()).guardian).toEqual({ subagents: "ask" });
+		});
+
+		it("survives a fresh reload once persisted via settings.set", async () => {
+			const first = await Settings.init({ cwd: projectDir, agentDir });
+			first.set("guardian.subagents", "write");
+			await first.flush();
+
+			const reloaded = await Settings.init({ cwd: projectDir, agentDir });
+			expect(reloaded.get("guardian.subagents")).toBe("write");
+		});
+
+		it("stays independent from the root approval mode", async () => {
+			const configuredSettings = await Settings.init({ cwd: projectDir, agentDir });
+
+			configuredSettings.override("tools.approvalMode", "approve-for-me");
+			configuredSettings.override("guardian.subagents", "write");
+			expect(configuredSettings.get("tools.approvalMode")).toBe("approve-for-me");
+			expect(configuredSettings.get("guardian.subagents")).toBe("write");
+
+			configuredSettings.clearOverride("tools.approvalMode");
+			expect(configuredSettings.get("tools.approvalMode")).toBe("yolo");
+			expect(configuredSettings.get("guardian.subagents")).toBe("write");
+
+			configuredSettings.clearOverride("guardian.subagents");
+			expect(configuredSettings.get("guardian.subagents")).toBe("off");
 		});
 	});
 });

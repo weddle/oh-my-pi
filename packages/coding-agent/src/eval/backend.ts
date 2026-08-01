@@ -1,3 +1,5 @@
+import type { AgentToolContext } from "@oh-my-pi/pi-agent-core";
+
 import { buildEvalUrlRoots, type LocalProtocolOptions } from "../internal-urls";
 import type { ToolSession } from "../tools";
 import type { EvalDisplayOutput, EvalLanguage, EvalStatusEvent } from "./types";
@@ -10,6 +12,8 @@ export interface ExecutorBackendExecOptions {
 	kernelOwnerId: string | undefined;
 	signal?: AbortSignal;
 	session: ToolSession;
+	/** Trusted outer tool context for nested bridge dispatch; absent contexts fail closed. */
+	context?: AgentToolContext;
 	/**
 	 * Runtime-work budget in milliseconds (the cell's `timeout`). Cancellation is
 	 * driven entirely by `signal`, which the eval tool arms as a watchdog that
