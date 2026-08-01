@@ -261,7 +261,9 @@ merge cleanly. Fork changes go to the repository-root `CHANGELOG.md`,
 commit-anchored (no versions): one entry per landed commit, newest first,
 `## \`<hash>\` — <date> — <title>`. Every upstream rebase/merge adds an entry
 recording the new upstream base commit (and tag when one exists); the newest
-such entry is the current base.
+such entry is the current base. Rebases also regenerate `README-omp.md` from
+the new upstream base commit (`git show <base>:README.md > README-omp.md`), so
+the verbatim upstream README always matches the base this fork sits on.
 
 **Format** — sections under `## [Unreleased]`:
 

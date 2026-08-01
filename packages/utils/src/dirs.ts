@@ -18,6 +18,10 @@ import { engines, version } from "../package.json" with { type: "json" };
 
 /** App name (e.g. "omp") */
 export const APP_NAME: string = "omp";
+/**
+ * CLI/display and binary name; APP_NAME intentionally remains "omp" for the shared on-disk path contract.
+ */
+export const CLI_NAME: string = "gomp";
 
 /** Config directory name (e.g. ".omp") */
 export const CONFIG_DIR_NAME: string = ".omp";
