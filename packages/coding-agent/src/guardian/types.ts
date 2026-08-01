@@ -131,6 +131,38 @@ export interface GuardianDeniedAction {
 }
 
 /**
+ * Machine-analyzable analog of Codex's `GuardianAssessmentAction`
+ * (`vendor approvals.rs:137-170`). It complements, never replaces,
+ * `actionSummary`, `argsPreview`, and `actionHash`.
+ */
+export type GuardianActionPayload =
+	| { type: "command"; command: string; cwd?: string }
+	| { type: "file-write"; path: string }
+	| { type: "file-edit"; path: string }
+	| { type: "device"; device: string }
+	| { type: "task-dispatch"; agents: string[]; count: number }
+	| { type: "eval"; language?: string }
+	| { type: "process"; op: string; name?: string }
+	| { type: "tool"; tool: string };
+
+/**
+ * Cumulative provider work spent reaching one Guardian verdict. Spend covers
+ * every provider turn, including failed attempts and the forced-verdict
+ * correction; rollback discards messages, never provider spend.
+ */
+export interface GuardianReviewUsage {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	totalTokens: number;
+	/** Undefined when no provider turn reported reasoning-token usage; never coerced to zero. */
+	reasoningTokens?: number;
+	/** Sum of finite `Usage.cost.total` values reported by provider turns. */
+	cost?: number;
+}
+
+/**
  * `data` payload of a durable `guardian-verdict` custom entry. Custom entries
  * are append-only and excluded from LLM context, so this is the record that
  * answers "what could that have done?" from the session JSONL.
@@ -151,9 +183,19 @@ export interface GuardianVerdictAudit {
 	/** Obfuscated (when an obfuscator exists) and length-bounded argument JSON. */
 	argsPreview: string;
 	actionSummary: string;
+	/** Typed machine-analyzable action; complements the legacy string fields above. */
+	action?: GuardianActionPayload;
 	actionHash: string;
 	/** `provider/id` actually dialed, or the unresolvable selector that was asked for. */
 	model: string;
+	/** Epoch milliseconds when the gate began this review. */
+	startedAtMs?: number;
+	/** Epoch milliseconds when the durable audit was finalized. */
+	completedAtMs?: number;
+	/** Milliseconds from review start until the first non-start stream event, if one arrived. */
+	timeToFirstTokenMs?: number;
+	/** Spend across all reviewer provider turns, including rolled-back attempts and corrections. */
+	usage?: GuardianReviewUsage;
 	/** Historical audit compatibility; new interactive substitutions are explicit session roles. */
 	degradedModel: boolean;
 	durationMs: number;

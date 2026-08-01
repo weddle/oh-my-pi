@@ -72,6 +72,7 @@ import {
 	GUARDIAN_VERDICT_TOOL_NAME,
 	type GuardianInspectionTraceRecord,
 	type GuardianReviewRequest,
+	type GuardianReviewUsage,
 	type GuardianVerdict,
 	GuardianVerdictSchema,
 } from "./types";
@@ -234,6 +235,10 @@ export interface GuardianReviewStats {
 	/** At most {@link GUARDIAN_MAX_INSPECTION_CALLS} ordered, masked records. */
 	inspectionTrace: GuardianInspectionTraceRecord[];
 	durationMs: number;
+	/** Cumulative spend across every provider turn, including retried turns later rolled back. */
+	usage?: GuardianReviewUsage;
+	/** Elapsed milliseconds to the first non-start provider event, if one arrived. */
+	timeToFirstTokenMs?: number;
 }
 
 /** One accepted verdict, with the work the review spent reaching it. */
@@ -320,6 +325,8 @@ interface ActiveReview {
 	readonly inspectionToolNames: ReadonlySet<string>;
 	readonly startedMs: number;
 	readonly trace: GuardianInspectionTraceRecord[];
+	readonly usage: GuardianReviewUsage;
+	firstTokenMs?: number;
 	verdict?: GuardianVerdict;
 	providerTurns: number;
 	inspectionCalls: number;
@@ -466,6 +473,7 @@ export class GuardianReviewSession {
 			inspectionToolNames: new Set(run.inspectionTools.map(tool => tool.name)),
 			startedMs: Date.now(),
 			trace: [],
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
 			providerTurns: 0,
 			inspectionCalls: 0,
 			reviewAttempts: 0,
@@ -693,6 +701,8 @@ export class GuardianReviewSession {
 			inspectionCalls: active.inspectionCalls,
 			inspectionTrace: active.trace.slice(),
 			durationMs: Date.now() - active.startedMs,
+			usage: { ...active.usage },
+			timeToFirstTokenMs: active.firstTokenMs !== undefined ? active.firstTokenMs - active.startedMs : undefined,
 		};
 	}
 
@@ -781,7 +791,7 @@ export class GuardianReviewSession {
 		agent.setBeforeModelCall(() => this.#budgetGate());
 		// `Agent` exposes neither a per-turn output cap nor a per-request retry
 		// budget, so both ride the stream function it already lets a host replace.
-		agent.streamFn = (streamModel, context, options) => {
+		agent.streamFn = async (streamModel, context, options) => {
 			const reviewerOptions: SimpleStreamOptions = {
 				...options,
 				codexSseMaxAttempts: GUARDIAN_INNER_REQUEST_ATTEMPTS,
@@ -789,7 +799,21 @@ export class GuardianReviewSession {
 			// Set only for the forced-verdict turn: an investigation turn must be
 			// free to reason before it calls a tool.
 			if (this.#turnMaxTokens !== undefined) reviewerOptions.maxTokens = this.#turnMaxTokens;
-			return this.#baseStream(streamModel, context, reviewerOptions);
+			const stream = await this.#baseStream(streamModel, context, reviewerOptions);
+			const push = stream.push.bind(stream);
+			stream.push = event => {
+				// Read live state at delivery time: a retained trunk's stream
+				// wrapper may survive several reviews, and provider spend belongs
+				// to whichever review is active when this event arrives.
+				const active = this.#active;
+				if (active) {
+					if (event.type !== "start") active.firstTokenMs ??= Date.now();
+					if (event.type === "done") accumulateGuardianReviewUsage(active.usage, event.message);
+					else if (event.type === "error") accumulateGuardianReviewUsage(active.usage, event.error);
+				}
+				push(event);
+			};
+			return stream;
 		};
 		this.#agent = agent;
 		return agent;
@@ -1449,6 +1473,29 @@ export class GuardianReviewSessionManager {
 			});
 		}
 		return records.reverse();
+	}
+}
+
+/**
+ * Adds one terminal assistant message's accounting without trusting a provider
+ * to have populated optional/error-path usage fields.
+ */
+function accumulateGuardianReviewUsage(target: GuardianReviewUsage, message: unknown): void {
+	if (!isRecord(message) || !isRecord(message.usage)) return;
+	const usage = message.usage;
+	if (typeof usage.input === "number" && Number.isFinite(usage.input)) target.input += usage.input;
+	if (typeof usage.output === "number" && Number.isFinite(usage.output)) target.output += usage.output;
+	if (typeof usage.cacheRead === "number" && Number.isFinite(usage.cacheRead)) target.cacheRead += usage.cacheRead;
+	if (typeof usage.cacheWrite === "number" && Number.isFinite(usage.cacheWrite)) target.cacheWrite += usage.cacheWrite;
+	if (typeof usage.totalTokens === "number" && Number.isFinite(usage.totalTokens))
+		target.totalTokens += usage.totalTokens;
+
+	if (typeof usage.reasoningTokens === "number" && Number.isFinite(usage.reasoningTokens)) {
+		target.reasoningTokens = (target.reasoningTokens ?? 0) + usage.reasoningTokens;
+	}
+
+	if (isRecord(usage.cost) && typeof usage.cost.total === "number" && Number.isFinite(usage.cost.total)) {
+		target.cost = (target.cost ?? 0) + usage.cost.total;
 	}
 }
 

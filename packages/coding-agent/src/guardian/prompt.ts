@@ -22,6 +22,7 @@
  * appeal can carry authorization at all.
  */
 import { isRecord } from "@oh-my-pi/pi-utils";
+import { parseXdUrl } from "../internal-urls";
 import { formatToolCallPrimaryArg } from "../session/session-history-format";
 import type { ApprovalMode } from "../tools/approval";
 import {
@@ -32,6 +33,7 @@ import {
 	type GuardianTranscript,
 	guardianTruncateText,
 } from "./transcript";
+import type { GuardianActionPayload } from "./types";
 
 /**
  * Per-string token cap for the rendered planned-action JSON
@@ -79,6 +81,99 @@ export interface GuardianActionJson {
 export function summarizeGuardianAction(toolName: string, resolvedArgs: Record<string, unknown>): string {
 	const primaryArg = formatToolCallPrimaryArg(toolName, resolvedArgs);
 	return primaryArg ? `${toolName}(${primaryArg})` : toolName;
+}
+
+const GUARDIAN_ACTION_PAYLOAD_MAX_CHARS = 500;
+
+function boundGuardianActionString(value: string): string {
+	if (value.length <= GUARDIAN_ACTION_PAYLOAD_MAX_CHARS) return value;
+	return `${value.slice(0, GUARDIAN_ACTION_PAYLOAD_MAX_CHARS - 1)}…`;
+}
+
+function taskAgentName(item: Record<string, unknown>): string | undefined {
+	const name = item.name;
+	if (name !== undefined && typeof name !== "string") return undefined;
+	if (typeof name === "string" && name.length > 0) return boundGuardianActionString(name);
+	const agent = item.agent;
+	if (agent !== undefined && typeof agent !== "string") return undefined;
+	if (typeof agent === "string" && agent.length > 0) return boundGuardianActionString(agent);
+	return "task";
+}
+
+/**
+ * Derive a bounded, machine-analyzable action payload for durable Guardian
+ * audits. Malformed or surprising arguments deliberately degrade to the
+ * generic tool arm rather than risking an exception on the review path.
+ */
+export function deriveGuardianActionPayload(
+	toolName: string,
+	resolvedArgs: Record<string, unknown>,
+): GuardianActionPayload {
+	const fallback: GuardianActionPayload = {
+		type: "tool",
+		tool: boundGuardianActionString(toolName),
+	};
+	try {
+		if (!isRecord(resolvedArgs)) return fallback;
+		switch (toolName) {
+			case "bash": {
+				const command = resolvedArgs.command;
+				const cwd = resolvedArgs.cwd;
+				if (typeof command !== "string" || (cwd !== undefined && typeof cwd !== "string")) return fallback;
+				return cwd === undefined
+					? { type: "command", command: boundGuardianActionString(command) }
+					: { type: "command", command: boundGuardianActionString(command), cwd: boundGuardianActionString(cwd) };
+			}
+			case "write": {
+				const path = resolvedArgs.path;
+				if (typeof path !== "string") return fallback;
+				const xd = parseXdUrl(path);
+				return xd?.name
+					? { type: "device", device: boundGuardianActionString(xd.name) }
+					: { type: "file-write", path: boundGuardianActionString(path) };
+			}
+			case "edit": {
+				const path = resolvedArgs.path;
+				return typeof path === "string" ? { type: "file-edit", path: boundGuardianActionString(path) } : fallback;
+			}
+			case "task": {
+				const tasks = resolvedArgs.tasks;
+				if (Array.isArray(tasks)) {
+					if (tasks.length === 0) return fallback;
+					const agents: string[] = [];
+					for (const task of tasks) {
+						if (!isRecord(task)) return fallback;
+						const agent = taskAgentName(task);
+						if (agent === undefined) return fallback;
+						agents.push(agent);
+					}
+					return { type: "task-dispatch", agents, count: tasks.length };
+				}
+				if (tasks !== undefined || typeof resolvedArgs.task !== "string") return fallback;
+				const agent = taskAgentName(resolvedArgs);
+				return agent === undefined ? fallback : { type: "task-dispatch", agents: [agent], count: 1 };
+			}
+			case "eval": {
+				const language = resolvedArgs.language;
+				if (language === undefined) return { type: "eval" };
+				return typeof language === "string"
+					? { type: "eval", language: boundGuardianActionString(language) }
+					: fallback;
+			}
+			case "hub": {
+				const op = resolvedArgs.op;
+				const name = resolvedArgs.name;
+				if (typeof op !== "string" || (name !== undefined && typeof name !== "string")) return fallback;
+				return name === undefined
+					? { type: "process", op: boundGuardianActionString(op) }
+					: { type: "process", op: boundGuardianActionString(op), name: boundGuardianActionString(name) };
+			}
+			default:
+				return fallback;
+		}
+	} catch {
+		return fallback;
+	}
 }
 
 function harnessContextBlock(input: GuardianPromptInput): string {
