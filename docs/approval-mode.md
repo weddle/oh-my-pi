@@ -10,34 +10,35 @@ Tool approval has two independent inputs:
 
 Tools without an `approval` declaration are treated as `exec`. This is the safe default for unknown custom tools. MCP server tools declare `write`.
 
-## Root modes
+## The two axes
 
-Configure `tools.approvalMode` in `/settings`, select it with `/guardian`, or
-pass `--approval-mode` for one process. The mode creates the normal omp
-authorization boundary; Guardian changes who answers at that boundary.
+Configure `tools.approvalMode` in `/settings` or pass `--approval-mode` for
+one process. The mode creates the normal omp authorization boundary — which
+tiers escalate. The fork-only `guardian.reviewer` setting (`always` |
+`headless` | `off`, default `always`; `/guardian on|headless|off` or
+`--guardian`) decides who answers an escalation: Guardian, or the human.
 
-| Mode | Auto-approves | Normal interactive omp | Headless without a reviewer | Headless with Guardian configured |
-| --- | --- | --- | --- | --- |
-| `write` | `read`, `write` | Ask the human for `exec`. | Block `exec` because no UI can answer. | Guardian reviews `exec`. |
-| `ask` | `read` | Ask the human for `write` and `exec`. | Block `write` and `exec` because no UI can answer. | Guardian reviews `write` and `exec`. |
-| `approve-for-me` | `read` | Guardian reviews `write` and `exec`, replacing the human prompt. | Guardian is explicitly requested; reviewer failure blocks the call. | Guardian reviews `write` and `exec`. |
-| `yolo` (default) | `read`, `write`, `exec` | Execute every tier without ordinary approval. | Execute every tier unattended. | Guardian is normally idle because no escalation exists. |
+| Mode | Auto-approves | Escalation answered by human (reviewer off / interactive under `headless`) | Escalation answered by Guardian (reviewer active) |
+| --- | --- | --- | --- |
+| `always-ask` | `read` | Ask the human for `write` and `exec`; headless blocks. | Guardian reviews `write` and `exec`. |
+| `write` | `read`, `write` | Ask the human for `exec`; headless blocks. | Guardian reviews `exec`; ordinary writes stay fast. |
+| `yolo` (default) | `read`, `write`, `exec` | Execute every tier without ordinary approval. | Effective shape lifted to `always-ask`: Guardian reviews `write` and `exec`. |
 
-“Guardian configured” means an explicit `modelRoles.guardian` is set or the
-authenticated Codex default reviewer is available. Write and Ask retain
-normal omp's human approval semantics in an interactive session. In a headless
-session, the same escalation would otherwise block because print mode, the SDK,
-and CI have no human prompt surface. Routing that escalation to Guardian
-preserves the checkpoint, produces a durable verdict, and fails the individual
-call closed if review cannot complete.
+The yolo lift is the one interaction between the axes: an active reviewer
+must never make `yolo + Guardian on` a silent no-op, so the wrapper computes
+an `always-ask` escalation shape while the reviewer is active — without
+rewriting the stored setting, which governs again the moment the reviewer is
+off. An explicit `write` mode keeps its shape deliberately (exec-only
+review). Guardian code never writes `tools.approvalMode`; the two axes stay
+independently owned.
 
-That is materially different from Yolo. Yolo removes the checkpoint and
-automatically executes all three tiers; merely configuring a Guardian model does
-not make Yolo review those calls. **Approve for me** instead uses the same
-write/exec boundary as **Ask** and explicitly chooses Guardian as reviewer on
-interactive and headless surfaces.
+Legacy values migrate at settings load with visible startup notes:
+`ask` → `always-ask`; `approve-for-me` → `always-ask` +
+`guardian.reviewer: always`; the old hidden `guardian.mode` (`auto`/`off`) →
+`guardian.reviewer` (`headless`/`off`).
 
-`--auto-approve` and `--yolo` force `tools.approvalMode: yolo` for the session.
+`--auto-approve` and `--yolo` force `tools.approvalMode: yolo` for the
+session and retain precedence over the reviewer lift.
 
 ## Guardian automatic review
 
@@ -50,23 +51,22 @@ the active mode, `tools.approval.<tool>`, or an inherited approval grant
 covering the same or a lower tier within the currently authorized root
 action tree.
 
-There is one user-facing root selector, not a separate Guardian toggle:
+Guardian's session controls:
 
-- `/settings` persists **Write**, **Ask**, **Approve for me**, or **Yolo**.
-- `/guardian` opens the same four-choice picker and changes only the running
+- `/settings` persists both axes; `/guardian on|headless|off` (or bare
+  `/guardian` for the selector) changes only the running session, as does
+  `--guardian` at launch.
+- `/guardian status` reports the full posture: reviewer state, stored vs
+  effective approval mode, subagents raw → resolved, reviewer model and its
+  availability.
+- `/guardian model [selector]` overrides `modelRoles.guardian` for the
   session.
-- `/guardian status` reports that same active root approval mode.
+- `reviewer: headless` reviews only surfaces without a human reader (print
+  mode, the SDK, CI, subagents), keeping interactive prompts human. This
+  replaces the old hidden `guardian.mode` fallback.
 
-Selecting **Approve for me** takes effect immediately. A Guardian allow replaces
-the human prompt for that call and adds a visible `Auto-reviewer approved ...
-this time` transcript card.
-
-Headless Write/Ask sessions automatically delegate an escalation when
-`modelRoles.guardian` is configured or authenticated Codex is available. This
-keeps print mode, the SDK, and CI usable without adding a second root control.
-The internal advanced setting `guardian.mode: off` disables only this implicit
-headless fallback; explicit `tools.approvalMode: approve-for-me` still means
-Guardian.
+A Guardian allow replaces the prompt for that call and adds a visible
+`Auto-reviewer approved ... this time` transcript card.
 
 The default reviewer is `openai-codex/codex-auto-review`. Override it with a
 qualified model selector:
@@ -173,19 +173,20 @@ the evidence already gathered rather than blocking indefinitely.
 ### Subagents
 
 `guardian.subagents` controls headless child sessions. It defaults to `auto`,
-which follows the root approval mode so that choosing Approve for me does not
+which follows the root reviewer state so that turning Guardian on does not
 leave spawned children unreviewed:
 
 | Value | Child behavior |
 | --- | --- |
-| `auto` (default) | Follow the root: `approve-for-me` guards children as `ask`; any other root mode leaves them at `yolo`. |
+| `auto` (default) | Follow the root: an active `guardian.reviewer` (including `headless` — children are always unattended) guards children as `ask`; reviewer `off` leaves them at `yolo`. |
 | `off` | Always preserve legacy `yolo` subagent behavior. |
 | `write` | Auto-approve `read`/`write`; send `exec` escalations to the child's Guardian. |
 | `ask` | Auto-approve `read`; send `write` and `exec` escalations to the child's Guardian. |
 
 `auto` is resolved once by the spawning root and the concrete result is stamped
-into the child's settings snapshot, so children and grandchildren inherit a real
-mode rather than re-resolving `auto` against their own (non-root) approval mode.
+into the child's settings snapshot (as the child's own `guardian.reviewer` and
+approval mode), so children and grandchildren inherit real values rather than
+re-resolving `auto` against a non-root state.
 
 `/guardian subagents <auto|off|write|ask>` changes this setting for children created
 later in the running session. It never changes the root approval mode or rewrites
@@ -310,7 +311,7 @@ When ACP approval is required, OMP routes it through the ACP client instead of t
 ## Legacy subagent boundary
 
 The `guardian.subagents` setting above replaces the unconditional legacy rule.
-Only `off` — or `auto` under a non-`approve-for-me` root — creates subagents with
+Only `off` — or `auto` under a reviewer-off root — creates subagents with
 `tools.approvalMode: yolo`. Every other resolution gives each child a real
 approval mode and its own Guardian gate; user `tools.approval.<tool>` policies
 continue to apply in every arm.

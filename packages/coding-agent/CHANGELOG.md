@@ -64,28 +64,10 @@
 - Fixed browser automation disrupting attached browsers by adopting the active foreground tab and avoiding raising new tabs during screenshots.
 
 ### Added
+<!-- Fork note: Guardian-fork changes are recorded in the repository-root
+     CHANGELOG.md (commit-anchored). This file stays upstream-shaped so
+     rebases merge cleanly; only upstream release notes belong below. -->
 
-- Added the Guardian automatic approval reviewer with a unified root **Write / Ask / Approve for me / Yolo** selector across `/settings`, `/guardian`, and `--approval-mode`; **Approve for me** uses Ask's write/exec boundary with Guardian as reviewer. Includes headless auto-review, visible allow and reviewer-selection cards, durable verdict audits, exact-action `/auto-review` appeals, Codex-parity denial breakers, and independent inherited `guardian.subagents` controls.
-- Landed the warm Guardian reviewer runtime: a session-scoped `Agent` with bounded `read`/`grep`/`glob` inspection tools (root-limited to the session's cwd, configured additional directories, and the pending action's own explicit path arguments) and a terminal `guardian_verdict` tool. A first review in a session sends the full transcript and builds the reviewer from scratch; a later review in the same session reuses that warm reviewer's provider-session/prompt-cache identity and receives only the transcript delta, while a concurrent approval that finds it busy runs an ephemeral fork of its last committed state instead of serializing or mutating the trunk. The whole review — every provider turn, inspection call, and forced-verdict correction — now shares Codex's 90-second wall clock, and the durable `guardian-verdict` audit gained `reviewSessionKind`, `transcriptMode`, `actionTruncated`, `inspectionCalls`, `reviewAttempts`, and a bounded masked `inspectionTrace`.
-
-### Changed
-
-- Split Guardian activation onto its own settings axis: `tools.approvalMode` reverts to the upstream enum (`always-ask` / `write` / `yolo`) and the new fork-only `guardian.reviewer` (`always` / `headless` / `off`, default `always`) decides who answers approval escalations. An active reviewer lifts a `yolo` escalation shape to `always-ask` at the wrapper without ever rewriting the stored mode, so one shared config now serves upstream and Guardian binaries; legacy `ask` / `approve-for-me` values and the hidden `guardian.mode` migrate at settings load with visible notes. Subagents are stamped with a concrete `guardian.reviewer` + upstream-valued approval mode, collapsing gate enablement to one surface rule.
-- `/guardian` now owns only the Guardian axis (`on` / `headless` / `off` / `status` / `model` / `subagents` / `appeal`, with one-release legacy root-mode aliases); `/guardian status` prints the full computed posture (reviewer state, stored vs effective mode, subagents raw → resolved, reviewer model source/availability). Added a `--guardian` launch flag, a first-class `guardian` status-line segment (shield states for on / headless / off / degraded / unavailable, plus a guarded-subagents marker), a Guardian line in the welcome banner, and startup config warnings for migrations, an unresolvable reviewer, and the headless `always-ask`-with-no-reviewer trap. The reviewer-missing decline path now turns the reviewer off on Guardian's own axis instead of writing `tools.approvalMode`.
-- Guardian verdict audits now carry Codex-parity capture: a typed `action` payload (command/file-write/file-edit/device/task-dispatch/eval/process, masked and bounded — the machine-analyzable analog of Codex's `GuardianAssessmentAction`), lifecycle timestamps (`startedAtMs`/`completedAtMs`), reviewer time-to-first-token, and per-review spend (`usage` with input/output/cache buckets, reasoning tokens when the provider reports them, and cost) summed across every provider turn including failed attempts and forced-verdict corrections.
-
-- Replaced automatic primary-model fallback when a Guardian reviewer is missing. Interactive sessions now ask whether to use the exact current primary model as the session's reviewer or switch to Ask; headless sessions fail closed with `no-model`.
-- Reconciled the Guardian fork with upstream omp `v17.2.1`, preserving Guardian approval ordering, nested authorization grants, warm reviewer state, session controls, and fork-safe update behavior while adopting the current extension, session, tool-context, and TUI contracts.
-- Documented the Guardian module as a source-guided Apache-2.0 adaptation of OpenAI Codex, preserved the verbatim source inventory and upstream contributor credit, added package-level MIT/Apache license and attribution files, and embedded the complete texts behind `omp licenses` for standalone binaries.
-- Labeled the normal welcome box and animated startup splash as `omp guardian fork` so users can distinguish this build from official upstream omp at launch.
-
-- Disabled Guardian core self-update through `omp update`, including `--check` and `--force`, so the fork cannot be replaced by upstream npm, Homebrew, mise, or release binaries. Core updates are now source-managed, upstream startup checks default off, and `omp update -l` remains available for plugins.
-
-- Replaced the ad hoc `xdevApproved` boolean with a general, tier-bounded `ToolApprovalGrant` carried through `AgentToolContext`: an already-authorized root action's inherited grant now covers only a generic same-or-lower-tier prompt for its own descendant call tree, with bounded coverage (first 64 descendant call ids plus an overflow count) recorded to a durable `guardian-approval-coverage` audit entry, while hard denies, explicit per-tool prompts, tool overrides, and provider safety checks stay live. `xd://` dispatch and the JavaScript/Python/Ruby/Julia eval bridges now derive and forward this grant through `deriveChildToolContext()` instead of calling wrapped tools with no context, so direct SDK/programmatic nested dispatch without a trusted parent context fails closed instead of defaulting to `yolo`.
-
-### Fixed
-
-- Stopped a subagent terminally when its Guardian denial breaker trips instead of letting the yield-reminder ladder resume the aborted child.
 ## [17.2.1] - 2026-07-30
 
 ### Added

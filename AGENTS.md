@@ -255,6 +255,14 @@ Test the contract the system exposes — not the easiest internal detail to asse
 
 Location: `packages/*/CHANGELOG.md` (per package).
 
+**Guardian fork convention (this repository):** fork changes are NOT recorded
+in `packages/*/CHANGELOG.md` — those files stay upstream-shaped so rebases
+merge cleanly. Fork changes go to the repository-root `CHANGELOG.md`,
+commit-anchored (no versions): one entry per landed commit, newest first,
+`## \`<hash>\` — <date> — <title>`. Every upstream rebase/merge adds an entry
+recording the new upstream base commit (and tag when one exists); the newest
+such entry is the current base.
+
 **Format** — sections under `## [Unreleased]`:
 
 - `### Breaking Changes` (first if present)
