@@ -846,14 +846,15 @@ export function createSubagentSettings(
 	snapshot["tier.anthropic"] = subagentTiers.anthropic ?? "none";
 	snapshot["tier.google"] = subagentTiers.google ?? "none";
 	// Subagents run headlessly, so `guardian.subagents` supplies their
-	// independent approval boundary. `auto` follows the root approval mode, so
-	// an Approve-for-me root guards its children instead of dropping them to
-	// yolo. The resolved value is stamped into the snapshot: the child's own
-	// approval mode is no longer `approve-for-me`, so leaving `auto` in place
-	// would make the child (and every grandchild) re-resolve it to `off`.
+	// independent approval boundary. `auto` follows the root reviewer state
+	// (`headless` counts as active — children are always unattended), so a
+	// guarded root guards its children instead of dropping them to yolo. The
+	// resolved value is stamped as the child's own concrete `guardian.reviewer`
+	// + `tools.approvalMode`, so grandchild resolution never re-derives from an
+	// unset root.
 	const subagentGuardianMode = resolveGuardianSubagentsMode(
 		baseSettings.get("guardian.subagents"),
-		baseSettings.get("tools.approvalMode"),
+		baseSettings.get("guardian.reviewer") !== "off",
 	);
 	return Settings.isolated({
 		...snapshot,
@@ -863,12 +864,14 @@ export function createSubagentSettings(
 		// owner job outlives the run, so worktree capture/cleanup stays
 		// race-free (previously both were force-disabled here).
 
-		// `off` preserves legacy yolo behavior; the other values become the
-		// child's own approval mode, and the subagent branch in GuardianGate
-		// delegates every resulting escalation. User `tools.approval` policies
-		// still apply in both arms.
+		// `off` preserves legacy yolo behavior with the child's reviewer off.
+		// `ask`/`write` become the child's own upstream-valued approval mode
+		// with `guardian.reviewer: always`, and GuardianGate delegates every
+		// resulting escalation. User `tools.approval` policies apply in both arms.
 		"guardian.subagents": subagentGuardianMode,
-		"tools.approvalMode": subagentGuardianMode === "off" ? "yolo" : subagentGuardianMode,
+		"guardian.reviewer": subagentGuardianMode === "off" ? "off" : "always",
+		"tools.approvalMode":
+			subagentGuardianMode === "off" ? "yolo" : subagentGuardianMode === "ask" ? "always-ask" : "write",
 		...overrides,
 	});
 }

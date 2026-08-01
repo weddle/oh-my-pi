@@ -30,6 +30,7 @@
  * real implementations at the dispatch site.
  */
 
+import { GUARDIAN_REVIEWER_VALUES, type GuardianReviewerMode } from "../config/settings-schema";
 import type { ConfiguredThinkingLevel } from "../thinking";
 import { APPROVAL_MODE_VALUES, type ApprovalMode } from "../tools/approval";
 import type { Args } from "./args";
@@ -220,12 +221,27 @@ export const STRING_SETTERS: Record<string, StringSetter> = {
 		result.skills = value.split(",").map(s => s.trim());
 	},
 	"--approval-mode": (result, value, deps) => {
-		if ((APPROVAL_MODE_VALUES as readonly string[]).includes(value)) {
-			result.approvalMode = value as ApprovalMode;
+		// Legacy fork values are accepted at the CLI and mapped onto the axis
+		// split: "ask" was the fork rename of "always-ask"; "approve-for-me"
+		// is always-ask shape plus the Guardian reviewer.
+		const mapped = value === "ask" ? "always-ask" : value === "approve-for-me" ? "always-ask" : value;
+		if ((APPROVAL_MODE_VALUES as readonly string[]).includes(mapped)) {
+			result.approvalMode = mapped as ApprovalMode;
+			if (value === "approve-for-me") result.guardianReviewer = "always";
 		} else {
 			deps.logger.warn("Invalid value passed to --approval-mode", {
 				value,
 				validValues: APPROVAL_MODE_VALUES,
+			});
+		}
+	},
+	"--guardian": (result, value, deps) => {
+		if ((GUARDIAN_REVIEWER_VALUES as readonly string[]).includes(value)) {
+			result.guardianReviewer = value as GuardianReviewerMode;
+		} else {
+			deps.logger.warn("Invalid value passed to --guardian", {
+				value,
+				validValues: GUARDIAN_REVIEWER_VALUES,
 			});
 		}
 	},

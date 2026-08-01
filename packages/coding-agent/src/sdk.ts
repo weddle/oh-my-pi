@@ -2553,7 +2553,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		}
 
 		// One gate per session, constructed unconditionally. A construction-time
-		// `settings.get("guardian.mode")` check would make the runtime `/guardian`
+		// `settings.get("guardian.reviewer")` check would make the runtime `/guardian`
 		// picker inert for the rest of the run; enablement is decided per approval
 		// call by `isEnabledForSurface`, which re-reads the live settings.
 		const guardian = new GuardianGate({

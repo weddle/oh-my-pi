@@ -182,8 +182,16 @@ export default class Index extends Command {
 		// in `main.ts` after the `Settings` instance is constructed, so every `settings.get("tools.approvalMode")`
 		// site (wrapper, `/settings` UI) observes the same value.
 		"approval-mode": Flags.string({
-			options: ["write", "ask", "approve-for-me", "yolo"],
-			description: "Root approval mode for this session (write|ask|approve-for-me|yolo)",
+			options: ["always-ask", "write", "yolo", "ask", "approve-for-me"],
+			description:
+				"Root approval mode for this session (always-ask|write|yolo; legacy ask/approve-for-me map onto the Guardian axis)",
+		}),
+		// `--guardian`: session override for `guardian.reviewer` (who answers
+		// approval escalations). Parsed in `cli/flag-tables.ts`, applied in
+		// `main.ts` via `Settings.override("guardian.reviewer", …)`.
+		guardian: Flags.string({
+			options: ["always", "headless", "off"],
+			description: "Guardian reviewer for this session (always|headless|off)",
 		}),
 	};
 

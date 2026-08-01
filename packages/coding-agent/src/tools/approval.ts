@@ -11,7 +11,11 @@ import type { AgentTool, ToolApprovalDecision, ToolTier } from "@oh-my-pi/pi-age
 export type { ToolApproval, ToolApprovalDecision, ToolTier } from "@oh-my-pi/pi-agent-core";
 
 export type ApprovalPolicy = "allow" | "deny" | "prompt";
-export const APPROVAL_MODE_VALUES = ["write", "ask", "approve-for-me", "yolo"] as const;
+// Upstream-identical enum. Guardian is a separate axis (`guardian.reviewer`):
+// while the reviewer is active the effective escalation shape is forced to
+// `always-ask` at the wrapper, and the stored mode is never rewritten. Legacy
+// fork values ("ask", "approve-for-me") are migrated at settings load.
+export const APPROVAL_MODE_VALUES = ["always-ask", "write", "yolo"] as const;
 export type ApprovalMode = (typeof APPROVAL_MODE_VALUES)[number];
 
 type ApprovalSubject = Pick<AgentTool, "name" | "approval" | "formatApprovalDetails">;
@@ -34,9 +38,8 @@ const TIER_RANK: Record<ToolTier, number> = {
 };
 
 const APPROVAL_MODE_MAX_TIER: Record<ApprovalMode, ToolTier> = {
+	"always-ask": "read",
 	write: "write",
-	ask: "read",
-	"approve-for-me": "read",
 	yolo: "exec",
 };
 

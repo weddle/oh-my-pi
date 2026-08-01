@@ -13,7 +13,6 @@
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { getModelMatchPreferences, resolveModelRoleValue } from "../config/model-resolver";
-import { resolveGuardianSubagentsMode } from "../config/settings-schema";
 import {
 	findRetryFallbackCandidates,
 	getRetryFallbackChains,
@@ -143,10 +142,56 @@ function readDeniedAction(entry: CustomEntry): GuardianDeniedAction | undefined 
 	};
 }
 
-interface GuardianReviewerResolution {
+export interface GuardianReviewerResolution {
 	model?: Model<Api>;
 	/** `provider/id` when resolved, otherwise the selector that failed to resolve. */
 	selector: string;
+}
+
+/**
+ * Resolve the configured reviewer, then its explicitly configured retry
+ * fallback chain when the reviewer is absent from the currently available
+ * models. Pure catalog lookup — no network. Shared by the gate and every
+ * posture surface (`/guardian status`, status line, welcome banner) so they
+ * can never disagree about which model would review.
+ *
+ * Guardian does not otherwise inherit a model-role priority chain: an
+ * explicit `modelRoles.guardian` remains authoritative until it is actually
+ * unavailable.
+ */
+export function resolveGuardianReviewer(
+	settings: GuardianGateDeps["settings"],
+	modelRegistry: GuardianGateDeps["modelRegistry"],
+): GuardianReviewerResolution {
+	const availableModels = modelRegistry.getAvailable();
+	const matchPreferences = getModelMatchPreferences(settings);
+	const explicitRole = settings.getModelRole("guardian");
+	const selector = explicitRole ?? GUARDIAN_DEFAULT_MODEL;
+	const model = resolveModelRoleValue(selector, availableModels, { settings, matchPreferences }).model;
+	if (model) return { model, selector: modelKey(model) };
+	const fallbackChains = getRetryFallbackChains(settings);
+	const fallbackContext = {
+		chains: fallbackChains,
+		getModelRole: (role: string) => settings.getModelRole(role),
+		modelLookup: modelRegistry,
+	};
+	const chainKey = resolveRetryFallbackChainKey(
+		fallbackContext,
+		selector,
+		undefined,
+		explicitRole === undefined ? undefined : "guardian",
+	);
+	if (chainKey) {
+		for (const fallback of findRetryFallbackCandidates(fallbackContext, chainKey, selector, undefined, {
+			allowMissingPrimary: true,
+		})) {
+			const fallbackModel = availableModels.find(
+				candidate => candidate.provider === fallback.provider && candidate.id === fallback.id,
+			);
+			if (fallbackModel) return { model: fallbackModel, selector: modelKey(fallbackModel) };
+		}
+	}
+	return { selector };
 }
 
 interface GuardianAuditDraft {
@@ -200,32 +245,27 @@ export class GuardianGate {
 	/**
 	 * Whether this surface delegates ordinary approval escalations right now.
 	 *
-	 * Settings are read for every call so `/guardian` mode changes take effect
-	 * immediately. Root `approve-for-me` is a complete approval mode: it creates
-	 * the same write/exec prompts as `ask` and routes them here. Read-tier calls
-	 * remain automatic. Other interactive root modes keep the human reviewer.
+	 * Settings are read for every call so `/guardian` changes take effect
+	 * immediately. One rule for every surface, root and subagent alike:
+	 * `guardian.reviewer` is the single activation axis. `always` reviews every
+	 * surface, `headless` reviews only surfaces without a human reader, `off`
+	 * leaves escalations to the human (or fail-closed headless denial).
 	 *
-	 * Headless roots retain the internal `guardian.mode: auto` fallback for
-	 * automation when Write or Ask produces a prompt. Subagents are keyed by
-	 * `guardian.subagents`, whose `auto` default follows the root approval mode
-	 * so an Approve-for-me root guards its children; `createSubagentSettings`
-	 * stamps the resolved value, so a child normally reads a concrete mode here.
-	 * The resolve call is retained for robustness if `auto` ever reaches a
-	 * child unresolved. Their own approval mode determines which tiers escalate.
+	 * Subagents never carry `always`/`headless` distinctions of their own:
+	 * `createSubagentSettings` stamps a concrete `guardian.reviewer` derived
+	 * from `guardian.subagents` at spawn time, so a child reads its own
+	 * concrete state here. Which tiers escalate remains the child's own
+	 * `tools.approvalMode`.
 	 */
 	isEnabledForSurface(hasUI: boolean): boolean {
-		const { modelRegistry, settings } = this.#deps;
-		if (this.#deps.isSubagent) {
-			return (
-				resolveGuardianSubagentsMode(settings.get("guardian.subagents"), settings.get("tools.approvalMode")) !==
-				"off"
-			);
+		switch (this.#deps.settings.get("guardian.reviewer")) {
+			case "always":
+				return true;
+			case "headless":
+				return !hasUI;
+			default:
+				return false;
 		}
-		if (settings.get("tools.approvalMode") === "approve-for-me") return true;
-		if (settings.get("guardian.mode") === "off") return false;
-		if (hasUI) return false;
-		if (settings.getModelRole("guardian") !== undefined) return true;
-		return modelRegistry.getAvailable().some(model => model.provider === "openai-codex");
 	}
 
 	/**
@@ -268,7 +308,18 @@ export class GuardianGate {
 				return "guardian";
 			}
 
-			this.#deps.settings.override("tools.approvalMode", "ask");
+			// Decline: turn the reviewer off on Guardian's own axis — never write
+			// `tools.approvalMode`, which is shared with upstream binaries. The
+			// stored approval mode governs from the next call; this call still
+			// falls back to a human prompt ("ask" preparation).
+			const storedMode = this.#deps.settings.get("tools.approvalMode");
+			this.#deps.settings.override("guardian.reviewer", "off");
+			this.#deps.appendDisplayOnlyMessage(
+				GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE,
+				`Guardian reviewer ${reviewer.selector} is unavailable and was declined; Guardian is off — ` +
+					`approval mode ${storedMode} now governs.`,
+				{ missingReviewer: reviewer.selector, interactive: true, declined: true },
+			);
 			return "ask";
 		})();
 		this.#reviewerPreparation = pending;
@@ -486,41 +537,7 @@ export class GuardianGate {
 	 * unavailable.
 	 */
 	#resolveReviewer(): GuardianReviewerResolution {
-		const { modelRegistry, settings } = this.#deps;
-		const availableModels = modelRegistry.getAvailable();
-		const matchPreferences = getModelMatchPreferences(settings);
-		const explicitRole = settings.getModelRole("guardian");
-		const selector = explicitRole ?? GUARDIAN_DEFAULT_MODEL;
-		const model = resolveModelRoleValue(selector, availableModels, { settings, matchPreferences }).model;
-		if (model) return { model, selector: modelKey(model) };
-		const fallbackChains = getRetryFallbackChains(settings);
-		const fallbackContext = {
-			chains: fallbackChains,
-			getModelRole: (role: string) => settings.getModelRole(role),
-			modelLookup: modelRegistry,
-		};
-		const chainKey = resolveRetryFallbackChainKey(
-			fallbackContext,
-			selector,
-			undefined,
-			explicitRole === undefined ? undefined : "guardian",
-		);
-		if (chainKey) {
-			for (const fallback of findRetryFallbackCandidates(
-				fallbackContext,
-				chainKey,
-				selector,
-				undefined,
-				{ allowMissingPrimary: true },
-			)) {
-				const fallbackModel = availableModels.find(
-					candidate => candidate.provider === fallback.provider && candidate.id === fallback.id,
-				);
-				if (fallbackModel) return { model: fallbackModel, selector: modelKey(fallbackModel) };
-			}
-		}
-
-		return { selector };
+		return resolveGuardianReviewer(this.#deps.settings, this.#deps.modelRegistry);
 	}
 
 	/** Steps 5-7: breakers, then durable audit, then the visible approval card. */

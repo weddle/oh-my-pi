@@ -182,7 +182,21 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 		const cliAutoApprove = context?.autoApprove === true;
 		const settings: Settings | undefined = context?.settings;
 		const configuredMode = (settings?.get("tools.approvalMode") ?? "yolo") as ApprovalMode;
-		const liveApprovalMode: ApprovalMode = cliAutoApprove ? "yolo" : configuredMode;
+		// Guardian floor: an active reviewer lifts a `yolo` escalation shape to
+		// `always-ask` so `yolo + Guardian on` is never a silent no-op. The
+		// stored setting is never rewritten (Guardian must not touch the shared
+		// `tools.approvalMode` axis), and an explicit `write`/`always-ask` keeps
+		// its shape — Guardian answers whatever that shape escalates, which is
+		// also what gives `guardian.subagents: write` children their
+		// "exec-only review" semantics. `--auto-approve` retains precedence,
+		// exactly as it did over the old approve-for-me mode.
+		const guardianFloorActive =
+			context?.guardian?.isEnabledForSurface(this.runner.hasUI()) === true && configuredMode === "yolo";
+		const liveApprovalMode: ApprovalMode = cliAutoApprove
+			? "yolo"
+			: guardianFloorActive
+				? "always-ask"
+				: configuredMode;
 		// Mode changes apply to later roots. Descendants retain the mode under
 		// which their root authority was created, while live hard gates below
 		// still resolve from current tool declarations and user policies.
