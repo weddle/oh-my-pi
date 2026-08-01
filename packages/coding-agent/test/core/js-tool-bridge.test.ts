@@ -37,12 +37,12 @@ function createSession(tools: AgentTool[]): ToolSession {
 	};
 }
 
-function inheritedContext(settings = Settings.isolated({ "tools.approvalMode": "ask" })): AgentToolContext {
+function inheritedContext(settings = Settings.isolated({ "tools.approvalMode": "always-ask" })): AgentToolContext {
 	const approvalGrant: ToolApprovalGrant = {
 		rootToolCallId: "outer-eval",
 		parentToolCallId: "outer-eval",
 		maxTier: "exec" as ToolTier,
-		approvalMode: "ask",
+		approvalMode: "always-ask",
 		source: "human",
 		coverage: { coveredCallIds: new Set(), overflowCount: 0 },
 	};
@@ -196,7 +196,7 @@ describe("callSessionTool", () => {
 
 	it("carries inherited authority into wrapped session tools without leaking outer safety metadata", async () => {
 		const execute = vi.fn().mockResolvedValue({ content: [{ type: "text", text: "write" }] });
-		const settings = Settings.isolated({ "tools.approvalMode": "ask" });
+		const settings = Settings.isolated({ "tools.approvalMode": "always-ask" });
 		const parentContext = inheritedContext(settings);
 		const wrapped = new ExtensionToolWrapper(createTool("write", execute, "write"), wrapperRunner());
 		const session = createSession([wrapped]);
@@ -238,7 +238,7 @@ describe("callSessionTool", () => {
 		const execute = vi.fn().mockResolvedValue({ content: [{ type: "text", text: "read" }] });
 		const parentContext = inheritedContext(
 			Settings.isolated({
-				"tools.approvalMode": "ask",
+				"tools.approvalMode": "always-ask",
 				"tools.approval": { read: "deny" },
 			}),
 		);

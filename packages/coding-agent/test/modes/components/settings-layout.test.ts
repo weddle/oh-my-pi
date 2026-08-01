@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import {
+	GUARDIAN_REVIEWER_OPTIONS,
+	GUARDIAN_REVIEWER_VALUES,
+	ROOT_APPROVAL_MODE_OPTIONS,
 	resolveGuardianSubagentsMode,
 	SETTING_TABS,
 	SETTINGS_SCHEMA,
@@ -152,7 +155,7 @@ describe("settings layout", () => {
 		});
 	});
 
-	it("exposes one four-choice root approval submenu and hides the internal Guardian fallback", () => {
+	it("exposes three upstream root approval choices and hides the removed Guardian fallback", () => {
 		const def = getSettingsForTab("interaction").find(def => def.path === "tools.approvalMode");
 
 		expect(def?.type).toBe("submenu");
@@ -160,22 +163,18 @@ describe("settings layout", () => {
 		expect(def.group).toBe("Approvals");
 		expect(def.label).toBe("Approval mode");
 		expect(SETTINGS_SCHEMA["tools.approvalMode"].default).toBe("yolo");
-		expect(SETTINGS_SCHEMA["tools.approvalMode"].values).toEqual(["write", "ask", "approve-for-me", "yolo"]);
-		expect(def.options).toEqual([
+		expect(SETTINGS_SCHEMA["tools.approvalMode"].values).toEqual(["always-ask", "write", "yolo"]);
+		expect(ROOT_APPROVAL_MODE_OPTIONS).toEqual([
+			{
+				value: "always-ask",
+				label: "Always ask",
+				description:
+					"Allow reads; escalate write- and exec-tier calls (human, or Guardian while the reviewer is on).",
+			},
 			{
 				value: "write",
 				label: "Write",
-				description: "Allow reads and ordinary writes; ask the human before exec-tier calls.",
-			},
-			{
-				value: "ask",
-				label: "Ask",
-				description: "Allow reads; ask the human before write- and exec-tier calls.",
-			},
-			{
-				value: "approve-for-me",
-				label: "Approve for me",
-				description: "Allow reads; have Guardian review write- and exec-tier calls.",
+				description: "Allow reads and ordinary writes; escalate exec-tier calls.",
 			},
 			{
 				value: "yolo",
@@ -183,7 +182,32 @@ describe("settings layout", () => {
 				description: "Allow read-, write-, and exec-tier calls without ordinary approval.",
 			},
 		]);
-		expect(getSettingsForTab("interaction").find(def => def.path === "guardian.mode")).toBeUndefined();
+		expect(def.options).toEqual(ROOT_APPROVAL_MODE_OPTIONS);
+		expect("guardian.mode" in SETTINGS_SCHEMA).toBe(false);
+	});
+
+	it("exposes guardian.reviewer as an Approvals submenu defaulting to always", () => {
+		const def = getSettingsForTab("interaction").find(def => def.path === "guardian.reviewer");
+
+		expect(def?.type).toBe("submenu");
+		if (def?.type !== "submenu") throw new Error("guardian.reviewer should render as a submenu");
+		expect(def).toMatchObject({ group: "Approvals", label: "Guardian reviewer" });
+		expect(SETTINGS_SCHEMA["guardian.reviewer"].default).toBe("always");
+		expect(SETTINGS_SCHEMA["guardian.reviewer"].values).toEqual(GUARDIAN_REVIEWER_VALUES);
+		expect(GUARDIAN_REVIEWER_OPTIONS).toEqual([
+			{
+				value: "always",
+				label: "On",
+				description: "Guardian reviews write- and exec-tier calls; reads stay automatic.",
+			},
+			{
+				value: "headless",
+				label: "Headless only",
+				description: "Guardian reviews only unattended surfaces; interactive sessions keep the human prompt.",
+			},
+			{ value: "off", label: "Off", description: "No reviewer; the approval mode governs alone." },
+		]);
+		expect(def.options).toEqual(GUARDIAN_REVIEWER_OPTIONS);
 	});
 
 	it("exposes guardian.subagents as an Approvals submenu defaulting to auto", () => {
@@ -192,7 +216,7 @@ describe("settings layout", () => {
 		expect(def?.type).toBe("submenu");
 		if (def?.type !== "submenu") throw new Error("guardian.subagents should render as a submenu");
 		expect(def.group).toBe("Approvals");
-		expect(def.label).toBe("Approve for me on subagents");
+		expect(def.label).toBe("Guardian on subagents");
 		expect(SETTINGS_SCHEMA["guardian.subagents"].default).toBe("auto");
 		expect(SETTINGS_SCHEMA["guardian.subagents"].values).toEqual(["auto", "off", "write", "ask"]);
 		expect(def.options).toEqual([
@@ -200,7 +224,7 @@ describe("settings layout", () => {
 				value: "auto",
 				label: "Auto (recommended)",
 				description:
-					"Follow the root: Approve for me guards subagents at Ask, any other root mode leaves them at yolo.",
+					"Follow the root: an active Guardian reviewer guards subagents at Ask; reviewer off leaves them at yolo.",
 			},
 			{
 				value: "off",
@@ -219,20 +243,15 @@ describe("settings layout", () => {
 				description: "Guardian reviews write- and exec-tier child calls; read-tier calls remain automatic.",
 			},
 		]);
-		expect(SETTINGS_SCHEMA["guardian.mode"].default).toBe("auto");
 	});
 
-	it("resolves guardian.subagents auto from the root approval mode", () => {
-		// The whole point of `auto`: choosing Approve for me at the root must not
-		// leave spawned children unreviewed at yolo.
-		expect(resolveGuardianSubagentsMode("auto", "approve-for-me")).toBe("ask");
-		expect(resolveGuardianSubagentsMode("auto", "yolo")).toBe("off");
-		expect(resolveGuardianSubagentsMode("auto", "write")).toBe("off");
-		expect(resolveGuardianSubagentsMode("auto", "ask")).toBe("off");
+	it("resolves guardian.subagents auto from reviewer activity", () => {
+		expect(resolveGuardianSubagentsMode("auto", true)).toBe("ask");
+		expect(resolveGuardianSubagentsMode("auto", false)).toBe("off");
 
-		// Explicit values are never overridden by the root mode.
-		expect(resolveGuardianSubagentsMode("off", "approve-for-me")).toBe("off");
-		expect(resolveGuardianSubagentsMode("ask", "yolo")).toBe("ask");
-		expect(resolveGuardianSubagentsMode("write", "yolo")).toBe("write");
+		// Explicit values are never overridden by reviewer activity.
+		expect(resolveGuardianSubagentsMode("off", true)).toBe("off");
+		expect(resolveGuardianSubagentsMode("ask", false)).toBe("ask");
+		expect(resolveGuardianSubagentsMode("write", false)).toBe("write");
 	});
 });

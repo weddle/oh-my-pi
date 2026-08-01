@@ -222,7 +222,25 @@ describe("guardianActionHash", () => {
 		expect(a).toBe(b);
 		expect(a).toHaveLength(64);
 		expect(guardianActionHash("bash", { command: "ls" }, "write")).not.toBe(a);
-		expect(guardianActionHash("bash", { command: "ls", cwd: "/tmp" }, "ask")).not.toBe(a);
+		expect(guardianActionHash("bash", { command: "ls", cwd: "/tmp" }, "always-ask")).not.toBe(a);
+	});
+});
+
+describe("Guardian surface enablement", () => {
+	it("uses guardian.reviewer as the only activation axis", () => {
+		const harness = createGate();
+
+		harness.settings.override("guardian.reviewer", "always");
+		expect(harness.gate.isEnabledForSurface(true)).toBe(true);
+		expect(harness.gate.isEnabledForSurface(false)).toBe(true);
+
+		harness.settings.override("guardian.reviewer", "headless");
+		expect(harness.gate.isEnabledForSurface(true)).toBe(false);
+		expect(harness.gate.isEnabledForSurface(false)).toBe(true);
+
+		harness.settings.override("guardian.reviewer", "off");
+		expect(harness.gate.isEnabledForSurface(true)).toBe(false);
+		expect(harness.gate.isEnabledForSurface(false)).toBe(false);
 	});
 });
 
@@ -274,10 +292,16 @@ describe("reviewer resolution", () => {
 		expect(harness.displayed[0].customType).toBe(GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE);
 	});
 
-	it("switches the live session to Ask when substitution is declined", async () => {
+	it("turns the Guardian reviewer off when substitution is declined", async () => {
 		const harness = createGate({ models: [PRIMARY_MODEL] });
 		expect(await harness.gate.prepareReviewer(async () => "ask")).toBe("ask");
-		expect(harness.settings.get("tools.approvalMode")).toBe("ask");
+		expect(harness.settings.get("guardian.reviewer")).toBe("off");
+		expect(harness.settings.get("tools.approvalMode")).toBe("yolo");
+		expect(harness.displayed[0]).toMatchObject({
+			customType: GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE,
+			content:
+				"Guardian reviewer openai-codex/codex-auto-review is unavailable and was declined; Guardian is off — approval mode yolo now governs.",
+		});
 	});
 });
 
@@ -407,7 +431,7 @@ describe("nested approval coverage", () => {
 			rootToolCallId: "root-1",
 			parentToolCallId: "root-1",
 			maxTier: "exec",
-			approvalMode: "ask",
+			approvalMode: "always-ask",
 			source: "guardian",
 			coverage: { coveredCallIds: new Set(["child-1", "child-2"]), overflowCount: 3 },
 		};
@@ -430,7 +454,7 @@ describe("nested approval coverage", () => {
 			rootToolCallId: "root-1",
 			parentToolCallId: "root-1",
 			maxTier: "exec",
-			approvalMode: "ask",
+			approvalMode: "always-ask",
 			source: "human",
 			coverage: { coveredCallIds: new Set(), overflowCount: 0 },
 		});

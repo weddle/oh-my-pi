@@ -119,6 +119,9 @@ export type SymbolKey =
 	| "icon.pi"
 	| "icon.ghost"
 	| "icon.agents"
+	| "icon.guardian"
+	| "icon.guardianOff"
+	| "icon.guardianSubagents"
 	| "icon.job"
 	| "icon.cache"
 	| "icon.cacheMiss"
@@ -329,6 +332,9 @@ const UNICODE_SYMBOLS: SymbolMap = {
 	"icon.pi": "π",
 	"icon.ghost": "👻",
 	"icon.agents": "👥",
+	"icon.guardian": "⛨",
+	"icon.guardianOff": "⛨",
+	"icon.guardianSubagents": "⑂",
 	"icon.job": "⚙",
 	"icon.cache": "💾",
 	"icon.cacheMiss": "⊘",
@@ -608,6 +614,10 @@ const NERD_SYMBOLS: SymbolMap = {
 	"icon.ghost": "\u{f02a0}",
 	// pick:  | alt: 
 	"icon.agents": "\uf0c0",
+	// pick:  (nf-fa-shield) | off: 󰒙 (nf-md-shield_outline)
+	"icon.guardian": "\uf132",
+	"icon.guardianOff": "\u{f0499}",
+	"icon.guardianSubagents": "\uf126",
 	// pick:  (nf-fa-gear) | alt:  ⚙
 	"icon.job": "\uf013",
 	// pick:  | alt:  
@@ -849,6 +859,9 @@ const ASCII_SYMBOLS: SymbolMap = {
 	"icon.pi": "pi",
 	"icon.ghost": "@",
 	"icon.agents": "AG",
+	"icon.guardian": "[G]",
+	"icon.guardianOff": "[g]",
+	"icon.guardianSubagents": "+s",
 	"icon.job": "bg",
 	"icon.output": "out:",
 	"icon.throughput": "tok/s:",

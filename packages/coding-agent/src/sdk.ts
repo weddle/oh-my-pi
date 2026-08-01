@@ -3347,6 +3347,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			sessionManager,
 			initialAdvisorCosts,
 			settings,
+			hasUI: options.hasUI ?? false,
 			autoApprove: options.autoApprove,
 			evalKernelOwnerId,
 			// Defined only for top-level sessions (creation is gated above).
