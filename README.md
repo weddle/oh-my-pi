@@ -467,8 +467,9 @@ and [omp.sh](https://omp.sh).
 This repository follows upstream Oh My Pi while keeping the Guardian delta
 explicit and reviewable:
 
-- `main` is reserved for the upstream line.
-- `guardian-omp` is the working branch and carries Guardian.
+- `guardian-omp` is the only long-lived branch and carries Guardian; there is
+  no local `main`. Upstream is tracked as a git remote, and rebases work
+  directly off its refs.
 - Guardian-specific policy assets retain their original Codex attribution.
 - Upstream updates are integrated deliberately and reverified against the
   approval-ordering, audit, appeal, and subagent contracts before publication.
