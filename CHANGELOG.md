@@ -28,6 +28,13 @@ which this fork leaves untouched to keep rebases clean.
 
 ---
 
+## `23d9c6d26` — 2026-08-01 — Branch rename: `guardian-omp`
+
+The working branch is renamed from `feat/guardian-codex-gap-closure` to
+`guardian-omp` (GitHub branch rename, so the default branch, redirects, and
+any open PRs follow). Docs updated to match; the old name survives only in
+historical changelog entries below.
+
 ## `f621d0557` — 2026-08-01 — gomp rebrand
 
 The fork is now **gomp** — "Guardian of my pi". The binary, CLI display name,
