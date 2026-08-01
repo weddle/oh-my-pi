@@ -37,9 +37,11 @@ or a warm, session-scoped reviewer `Agent` with bounded local inspection
 tools. Every automatic approval, reviewer selection, denial, and reviewer
 failure is visible and written to the session audit log.
 
-The Guardian line began on upstream omp `v17.1.6` and is verified through
-upstream omp `v17.2.1` (`4df68d604384`). The current implementation and default
-branch are `feat/guardian-codex-gap-closure`.
+The fork tracks no release versions of its own. Changes are recorded
+commit-anchored in [`CHANGELOG.md`](CHANGELOG.md), which also records the
+**current upstream base** — presently `4df68d604` (upstream tag `v17.2.1`) —
+and gains a new base entry at every future rebase. The working branch is
+`feat/guardian-codex-gap-closure`.
 
 This repository is not an official release of Oh My Pi or OpenAI Codex. The
 official omp packages and installers at [`omp.sh`](https://omp.sh) do **not**
@@ -184,84 +186,98 @@ failing the whole review; the policy tells the reviewer to lean conservative
 when it cannot verify local state, so this bound can still cause denials that
 Codex's whole-filesystem sandbox could resolve.
 
-### Approval modes and Guardian
+### The two axes: approval mode and the Guardian reviewer
 
-The approval mode defines the same authorization boundary used by normal omp.
-Guardian substitutes for the human only at that boundary; it never turns an
-otherwise allowed call into a review.
+Two orthogonal settings decide what gets reviewed and by whom:
 
-| Mode | Calls requiring approval | Normal interactive omp | Headless without a reviewer | Headless with Guardian configured | Difference from `yolo` |
-| --- | --- | --- | --- | --- | --- |
-| `write` | `exec` | Ask the human before shell execution, browser control, agent spawning, and other exec-tier calls. | Block an exec-tier call because no UI can answer the prompt. | Guardian reviews each exec-tier call; reads and ordinary writes remain automatic. | Preserves an execution checkpoint without reviewing routine workspace writes. |
-| `ask` | `write`, `exec` | Ask the human before mutations and execution; reads remain automatic. | Block write- or exec-tier calls because no UI can answer the prompt. | Guardian reviews each write- or exec-tier call. | Preserves the strongest practical approval boundary while still allowing unattended work. |
-| `approve-for-me` | `write`, `exec` | Guardian replaces the human for the same boundary as `ask`. | Guardian is explicitly requested; reviewer failure blocks the call. | Guardian reviews each write- or exec-tier call. | Keeps `ask`-level checkpoints, but delegates them even when a human UI exists. |
-| `yolo` (default) | None | Execute read-, write-, and exec-tier calls without ordinary approval. | Same: execute every tier unattended. | Same: Guardian is not invoked unless a per-tool policy separately forces a prompt. | Removes the approval checkpoint entirely; fastest, but no model review or Guardian verdict audit. |
+- **`tools.approvalMode`** (upstream-identical: `always-ask` | `write` |
+  `yolo`, default `yolo`) decides *which tool tiers escalate* for approval.
+- **`guardian.reviewer`** (fork-only: `always` | `headless` | `off`, default
+  `always`) decides *who answers* an escalation — Guardian, or the human.
 
-“Guardian configured” means an explicit `modelRoles.guardian` selection or an
-authenticated Codex default reviewer is available. The reason Write and Ask
-route their otherwise-human prompts to Guardian in headless runs is not to make
-them behave like Yolo: it is to preserve the approval checkpoint when print
-mode, the SDK, or CI has no keyboard at which to ask. Yolo removes that
-checkpoint; Guardian evaluates it, records a verdict, and fails the call closed
-when review cannot complete.
+Because `guardian.*` is a namespace upstream omp ignores and
+`tools.approvalMode` never carries a fork-only value, one shared config file
+serves an upstream `omp` and this fork's binary side by side.
+
+| `guardian.reviewer` | Interactive session | Headless session |
+| --- | --- | --- |
+| `always` (default) | Guardian reviews write- and exec-tier calls; reads stay automatic. | Same. |
+| `headless` | Human prompts as configured by the approval mode. | Guardian reviews write/exec escalations. |
+| `off` | The approval mode governs alone (human prompts). | Write/exec escalations fail closed with no one to answer. |
+
+While the reviewer is active, a `yolo` escalation shape is lifted to
+`always-ask` — so `yolo + Guardian on` is never a silent no-op — without ever
+rewriting the stored mode; an explicit `write` mode keeps its shape (Guardian
+reviews exec only). Turning the reviewer off restores the stored mode's
+behavior by pure consequence. Guardian code never writes
+`tools.approvalMode`.
 
 If a configured reviewer cannot be resolved in an interactive session,
 Guardian pauses before reviewing and offers two session-only choices: use the
-exact current primary model as the Guardian reviewer, or switch to **Ask** and
-return the pending action to the normal human approval prompt. It never
-substitutes an arbitrary primary model without that choice. Headless sessions
-cannot make this decision and fail the action closed with `no-model`.
+exact current primary model as the Guardian reviewer, or turn the reviewer
+off (the stored approval mode then governs, stated explicitly). It never
+substitutes an arbitrary model without that choice. Headless sessions cannot
+make this decision and fail the action closed with `no-model`.
 
-Read-tier calls are automatic in every mode. **Approve for me** uses the same
-boundary as **Ask**, but opts into Guardian on interactive surfaces too.
 `guardian.subagents` independently controls new child sessions:
 
 | Value | Child behavior |
 | --- | --- |
-| `off` (default) | Preserve omp's legacy unattended `yolo` behavior. |
+| `auto` (default) | Follow the root: an active reviewer guards children at `ask`; reviewer off leaves them at yolo. |
+| `off` | Preserve omp's legacy unattended `yolo` behavior. |
 | `write` | Review exec-tier calls such as `bash`, `eval`, `browser`, and nested `task`; ordinary writes stay fast. |
 | `ask` | Review both write- and exec-tier child calls. |
 
-Each root or child session owns its own reviewer gate, durable verdicts,
-one-use appeal state, and denial breaker. Three consecutive model denials—or
-ten denials among the last fifty reviews—interrupt that agent's run.
+Children are stamped with a concrete `guardian.reviewer` and approval mode at
+spawn. Each root or child session owns its own reviewer gate, durable
+verdicts, one-use appeal state, and denial breaker. Three consecutive model
+denials—or ten denials among the last fifty reviews—interrupt that agent's
+run.
 
 ### Configure and operate it
 
-Authenticated Codex users can use the default
-`openai-codex/codex-auto-review` reviewer. An explicit qualified model override
-always wins and is never silently replaced:
+A Guardian build guards out of the box with an empty config: authenticated
+Codex users get the default `openai-codex/codex-auto-review` reviewer. An
+explicit qualified model override always wins and is never silently replaced:
 
 ```yaml
-tools:
-  # Keep normal writes fast, but review execution instead of running it as yolo.
-  approvalMode: write
-
+# Fork-only namespace; upstream omp ignores it, so this file can be shared.
 guardian:
-  subagents: off
+  reviewer: always        # always | headless | off
+  # subagents: auto       # default; children of a guarded root are guarded
 
 modelRoles:
   guardian: openai-codex/codex-auto-review
+
+retry:
+  fallbackChains:
+    openai-codex/codex-auto-review:
+      - openai-codex/gpt-5.6-luna   # reviewer fallback when the default is unavailable
 ```
 
-Setting `tools.approvalMode: yolo` instead would auto-approve every tier, so the
-configured Guardian would normally have no escalation to review.
+Legacy configs migrate at load: `tools.approvalMode: approve-for-me` becomes
+`always-ask` + `guardian.reviewer: always`, `ask` becomes `always-ask`, and
+the old hidden `guardian.mode` becomes `reviewer: headless|off` — each with a
+visible startup note.
 
-If either the default or an explicit reviewer cannot be resolved, an
-interactive session asks whether to use the exact current primary model as the
-Guardian reviewer for this session or switch to **Ask**. Cancellation chooses
-Ask. Headless sessions cannot authorize a substitution and block the action
-with `no-model`. API errors, timeouts, and malformed verdicts also block the
-action without terminating the surrounding session.
+Session controls:
 
-- `/guardian` opens the same **Write / Ask / Approve for me / Yolo** selector
-  as `/settings`, but changes only the current session.
-- Select **Approve for me** to delegate write/exec escalations immediately.
-- `/guardian subagents <off|write|ask>` changes how subsequently spawned
+- `/guardian [on|headless|off]` switches the reviewer for this session; bare
+  `/guardian` opens the selector. `--guardian always|headless|off` does the
+  same at launch.
+- `/guardian status` prints the full posture: reviewer state, stored vs
+  effective approval mode, subagents raw → resolved, and the reviewer model
+  with its availability.
+- `/guardian model [selector]` points `modelRoles.guardian` at a different
+  reviewer for this session.
+- `/guardian subagents <auto|off|write|ask>` changes how subsequently spawned
   children are configured.
-- `/guardian status` reports the active root approval mode.
-- `/auto-review` lists reachable denials and can arm one elevated re-review of
-  the exact denied action. It never executes or bypasses review.
+- `/guardian appeal` (alias `/auto-review`) lists reachable denials and can
+  arm one elevated re-review of the exact denied action. It never executes or
+  bypasses review.
+- The status line carries a shield segment (on / headless / off / degraded /
+  reviewer-unavailable, plus a guarded-subagents marker), and the welcome
+  banner states the posture at startup.
 
 See [`docs/approval-mode.md`](docs/approval-mode.md) for the complete failure
 posture, audit schema, coverage boundaries, and appeal semantics.
@@ -272,7 +288,7 @@ This fork is currently distributed from source, not through omp's official
 installers or npm package:
 
 ```sh
-git clone --branch feat/guardian-auto-review --single-branch https://github.com/weddle/oh-my-pi.git
+git clone --branch feat/guardian-codex-gap-closure --single-branch https://github.com/weddle/oh-my-pi.git
 cd oh-my-pi
 bun setup
 bun dev
@@ -293,7 +309,7 @@ checks for upstream omp releases are disabled by default.
 Update an existing checkout explicitly:
 
 ```sh
-git pull --ff-only origin feat/guardian-auto-review
+git pull --ff-only origin feat/guardian-codex-gap-closure
 bun setup
 ```
 
@@ -305,7 +321,7 @@ The Guardian change is covered by focused catalog, policy, prompt, transcript,
 wrapper-ordering, session, slash-command, settings, appeal, subagent
 inheritance, fan-out, and breaker tests. Real smoke scenarios exercise:
 
-- interactive `auto` and live **Approve for me** switching;
+- interactive reviewer switching (`/guardian on`/`headless`/`off`) with live effect;
 - visible approvals and exact-action denial appeals;
 - no-reviewer, explicit non-Codex reviewer, broken-reviewer, and interactive
   reviewer-fallback paths;
@@ -794,10 +810,14 @@ This repository follows upstream Oh My Pi while keeping the Guardian delta
 explicit and reviewable:
 
 - `main` is reserved for the upstream line.
-- `feat/guardian-auto-review` is the default branch and carries Guardian.
+- `feat/guardian-codex-gap-closure` is the working branch and carries Guardian.
 - Guardian-specific policy assets retain their original Codex attribution.
 - Upstream updates are integrated deliberately and reverified against the
   approval-ordering, audit, appeal, and subagent contracts before publication.
+- Fork changes are recorded commit-anchored in [`CHANGELOG.md`](CHANGELOG.md);
+  every rebase adds an entry there recording the new upstream base commit.
+  Upstream's own release notes stay untouched in
+  `packages/coding-agent/CHANGELOG.md` so rebases merge cleanly.
 
 The current Guardian line began at omp `v17.1.6` and is verified through
 upstream omp `v17.2.1` (`4df68d604384`). Compatibility with later upstream
@@ -909,7 +929,7 @@ _Guardian fork: model-reviewed approvals for terminals that stay open._
 
 - [Guardian fork](https://github.com/weddle/oh-my-pi)
 - [Guardian documentation](docs/approval-mode.md)
-- [Fork changelog](packages/coding-agent/CHANGELOG.md)
+- [Changelog](CHANGELOG.md)
 - [Upstream Oh My Pi](https://github.com/can1357/oh-my-pi)
 - [OpenAI Codex Guardian reference](https://github.com/openai/codex/tree/4d1f66b/codex-rs/core/src/guardian)
 - [MIT license](LICENSE)
