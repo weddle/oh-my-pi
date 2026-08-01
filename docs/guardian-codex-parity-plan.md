@@ -1,7 +1,7 @@
 # Guardian–Codex parity gap closure plan
 
 Status: implemented and verified
-Implementation branch: `feat/guardian-codex-gap-closure`
+Implementation branch: `guardian-omp`
 OMP compatibility baseline: `v17.2.1` (`4df68d604384`)
 Codex parity reference: `openai/codex@4d1f66b`
 Adversarial review: Fable 5 + Kimi K3, reconciled by joint IRC consensus (2026-07-28)

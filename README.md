@@ -58,7 +58,7 @@ The fork tracks no release versions of its own. Changes are recorded
 commit-anchored in [`CHANGELOG.md`](CHANGELOG.md), which also records the
 **current upstream base** — presently `4df68d604` (upstream tag `v17.2.1`) —
 and gains a new base entry at every future rebase. The working branch is
-`feat/guardian-codex-gap-closure`.
+`guardian-omp`.
 
 ## Guardian's Codex provenance
 
@@ -376,7 +376,7 @@ gomp is distributed from source, not through omp's official installers or npm
 package:
 
 ```sh
-git clone --branch feat/guardian-codex-gap-closure --single-branch https://github.com/weddle/oh-my-pi.git
+git clone --branch guardian-omp --single-branch https://github.com/weddle/oh-my-pi.git
 cd oh-my-pi
 bun setup
 bun dev
@@ -412,7 +412,7 @@ checks for upstream omp releases are disabled by default.
 Update an existing checkout explicitly:
 
 ```sh
-git pull --ff-only origin feat/guardian-codex-gap-closure
+git pull --ff-only origin guardian-omp
 bun setup
 ```
 
@@ -468,7 +468,7 @@ This repository follows upstream Oh My Pi while keeping the Guardian delta
 explicit and reviewable:
 
 - `main` is reserved for the upstream line.
-- `feat/guardian-codex-gap-closure` is the working branch and carries Guardian.
+- `guardian-omp` is the working branch and carries Guardian.
 - Guardian-specific policy assets retain their original Codex attribution.
 - Upstream updates are integrated deliberately and reverified against the
   approval-ordering, audit, appeal, and subagent contracts before publication.
