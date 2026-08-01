@@ -365,6 +365,76 @@ describe("GuardianReviewSession forced verdict correction", () => {
 		expect(correctionText).toContain(GUARDIAN_VERDICT_CORRECTION_PROMPT);
 	});
 
+	it("accounts for a rolled-back failure, investigation, and forced-verdict correction", async () => {
+		const mock = createMockModel({
+			responses: [
+				{
+					content: ["provider interrupted"],
+					stopReason: "error",
+					errorMessage: "503 Service Unavailable",
+					usage: { input: 11, output: 2, cacheRead: 3, cacheWrite: 4, totalTokens: 20, cost: { total: 10 } },
+				},
+				{
+					content: ["I need a final decision."],
+					usage: { input: 13, output: 5, cacheRead: 7, cacheWrite: 11, totalTokens: 36, cost: { total: 20 } },
+				},
+				{
+					content: [verdictCall({ outcome: "allow" })],
+					usage: { input: 17, output: 19, cacheRead: 23, cacheWrite: 29, totalTokens: 88, cost: { total: 30 } },
+				},
+			],
+		});
+		const session = createSession(mock);
+
+		const result = await session.runReview(reviewRun([]));
+
+		expect(result.kind).toBe("verdict");
+		if (result.kind !== "verdict") return;
+		expect(result.stats.providerTurns).toBe(3);
+		expect(result.stats.reviewAttempts).toBe(2);
+		// The first provider turn is rolled back from reviewer messages, but
+		// its billable usage remains part of the durable accounting.
+		expect(result.stats.usage).toEqual({
+			input: 41,
+			output: 26,
+			cacheRead: 33,
+			cacheWrite: 44,
+			totalTokens: 144,
+			cost: 60,
+		});
+		expect(result.stats.timeToFirstTokenMs).toBeDefined();
+		expect(result.stats.timeToFirstTokenMs!).toBeGreaterThanOrEqual(0);
+	});
+
+	it("preserves unknown reasoning usage and sums it only when providers report it", async () => {
+		const unreported = createMockModel({
+			responses: [{ content: ["I need a final decision."] }, { content: [verdictCall({ outcome: "allow" })] }],
+		});
+		const unreportedResult = await createSession(unreported).runReview(reviewRun([]));
+
+		expect(unreportedResult.kind).toBe("verdict");
+		if (unreportedResult.kind !== "verdict") return;
+		expect(unreportedResult.stats.usage?.reasoningTokens).toBeUndefined();
+
+		const reported = createMockModel({
+			responses: [
+				{
+					content: ["I need a final decision."],
+					usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, totalTokens: 10, reasoningTokens: 5 },
+				},
+				{
+					content: [verdictCall({ outcome: "allow" })],
+					usage: { input: 7, output: 11, cacheRead: 13, cacheWrite: 17, totalTokens: 48, reasoningTokens: 19 },
+				},
+			],
+		});
+		const reportedResult = await createSession(reported).runReview(reviewRun([]));
+
+		expect(reportedResult.kind).toBe("verdict");
+		if (reportedResult.kind !== "verdict") return;
+		expect(reportedResult.stats.usage?.reasoningTokens).toBe(24);
+	});
+
 	it("applies the 700-token cap to the forced verdict turn only", async () => {
 		const mock = createMockModel({ responses: correctionScript() });
 		const session = createSession(mock);
@@ -471,6 +541,7 @@ describe("GuardianReviewSession ceilings", () => {
 		expect(result.failure.kind).toBe("prompt-build");
 		expect(mock.calls).toHaveLength(0);
 		expect(result.stats.providerTurns).toBe(0);
+		expect(result.stats.timeToFirstTokenMs).toBeUndefined();
 	});
 });
 

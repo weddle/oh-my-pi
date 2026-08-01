@@ -367,6 +367,49 @@ describe("guardian display-only cards on a live session", () => {
 		expect(h.agent.state.messages).toHaveLength(0);
 	});
 
+	it("persists review lifecycle, accounting, and TTFT on the verdict audit", async () => {
+		const h = await harness();
+		let now = 10_000;
+		vi.spyOn(Date, "now").mockImplementation(() => now);
+		vi.spyOn(GuardianReviewSessionManager.prototype, "review").mockImplementation(async () => {
+			now = 10_007;
+			const result = reviewerResult("allow");
+			result.stats.durationMs = 7;
+			result.stats.usage = {
+				input: 3,
+				output: 5,
+				cacheRead: 7,
+				cacheWrite: 11,
+				totalTokens: 26,
+				reasoningTokens: 13,
+				cost: 17,
+			};
+			result.stats.timeToFirstTokenMs = 2;
+			return result;
+		});
+
+		expect(await h.gate.review(reviewRequest())).toMatchObject({ kind: "allow" });
+
+		const audit = auditsIn(h.sessionManager)[0];
+		expect(audit).toMatchObject({
+			startedAtMs: 10_000,
+			completedAtMs: 10_007,
+			durationMs: 7,
+			timeToFirstTokenMs: 2,
+			usage: {
+				input: 3,
+				output: 5,
+				cacheRead: 7,
+				cacheWrite: 11,
+				totalTokens: 26,
+				reasoningTokens: 13,
+				cost: 17,
+			},
+		});
+		expect(audit.startedAtMs!).toBeLessThanOrEqual(audit.completedAtMs!);
+		expect(audit.completedAtMs! - audit.startedAtMs!).toBe(audit.durationMs);
+	});
+
 	it("pins an interactively accepted primary model as the session reviewer", async () => {
 		const h = await harness({ reviewerModels: [PRIMARY_MODEL] });
 		let fallbackPrompt: { missingReviewer: string; primaryModel: string } | undefined;

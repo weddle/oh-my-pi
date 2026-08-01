@@ -22,7 +22,7 @@ import type { CustomEntry } from "../session/session-entries";
 import type { ApprovalMode } from "../tools/approval";
 import type { ToolApprovalGrant } from "../tools/context";
 import type { GuardianAppealContext } from "./prompt";
-import { summarizeGuardianAction } from "./prompt";
+import { deriveGuardianActionPayload, summarizeGuardianAction } from "./prompt";
 import { type GuardianManagerReviewResult, GuardianReviewSessionManager } from "./review-session";
 import {
 	GUARDIAN_APPROVAL_COVERAGE_ENTRY_TYPE,
@@ -31,6 +31,7 @@ import {
 	GUARDIAN_BREAKER_REASON_PREFIX,
 	GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE,
 	GUARDIAN_VERDICT_ENTRY_TYPE,
+	type GuardianActionPayload,
 	type GuardianApprovalCoverageAudit,
 	type GuardianBreakerAudit,
 	type GuardianDeniedAction,
@@ -194,6 +195,38 @@ export function resolveGuardianReviewer(
 	return { selector };
 }
 
+function maskGuardianActionPayload(
+	payload: GuardianActionPayload,
+	mask: (text: string) => string,
+): GuardianActionPayload {
+	switch (payload.type) {
+		case "command":
+			return {
+				...payload,
+				command: mask(payload.command),
+				...(payload.cwd === undefined ? {} : { cwd: mask(payload.cwd) }),
+			};
+		case "file-write":
+			return { ...payload, path: mask(payload.path) };
+		case "file-edit":
+			return { ...payload, path: mask(payload.path) };
+		case "device":
+			return { ...payload, device: mask(payload.device) };
+		case "task-dispatch":
+			return { ...payload, agents: payload.agents.map(mask) };
+		case "eval":
+			return payload.language === undefined ? payload : { ...payload, language: mask(payload.language) };
+		case "process":
+			return {
+				...payload,
+				op: mask(payload.op),
+				...(payload.name === undefined ? {} : { name: mask(payload.name) }),
+			};
+		case "tool":
+			return { ...payload, tool: mask(payload.tool) };
+	}
+}
+
 interface GuardianAuditDraft {
 	reviewId: string;
 	toolCallId: string;
@@ -202,7 +235,9 @@ interface GuardianAuditDraft {
 	approvalMode: ApprovalMode;
 	argsPreview: string;
 	actionSummary: string;
+	action: GuardianActionPayload;
 	actionHash: string;
+	startedAtMs: number;
 	isSubagent: boolean;
 }
 
@@ -348,7 +383,9 @@ export class GuardianGate {
 			approvalMode: req.approvalMode,
 			argsPreview: mask(previewArgs(req.resolvedArgs)),
 			actionSummary: mask(summarizeGuardianAction(req.toolName, req.resolvedArgs)),
+			action: maskGuardianActionPayload(deriveGuardianActionPayload(req.toolName, req.resolvedArgs), mask),
 			actionHash,
+			startedAtMs: startedMs,
 			isSubagent: this.#deps.isSubagent,
 		};
 		const reviewer = this.#resolveReviewer();
@@ -368,6 +405,8 @@ export class GuardianGate {
 					| "inspectionCalls"
 					| "reviewAttempts"
 					| "inspectionTrace"
+					| "usage"
+					| "timeToFirstTokenMs"
 				>
 			> = {},
 		): GuardianOutcome =>
@@ -389,6 +428,8 @@ export class GuardianGate {
 					inspectionCalls: details.inspectionCalls,
 					reviewAttempts: details.reviewAttempts,
 					inspectionTrace: details.inspectionTrace,
+					usage: details.usage,
+					timeToFirstTokenMs: details.timeToFirstTokenMs,
 					isSubagent: draft.isSubagent,
 				},
 				{ kind: "unavailable", reason: mask(reason), reviewId },
@@ -421,6 +462,8 @@ export class GuardianGate {
 			inspectionCalls: result.stats.inspectionCalls,
 			reviewAttempts: result.stats.reviewAttempts,
 			inspectionTrace: result.stats.inspectionTrace,
+			usage: result.stats.usage,
+			timeToFirstTokenMs: result.stats.timeToFirstTokenMs,
 		};
 		const verdict = result.verdict;
 		if (!verdict) {
@@ -542,6 +585,7 @@ export class GuardianGate {
 
 	/** Steps 5-7: breakers, then durable audit, then the visible approval card. */
 	#finalize(audit: GuardianVerdictAudit, outcome: GuardianOutcome): GuardianOutcome {
+		audit.completedAtMs = Date.now();
 		if (outcome.kind === "deny") this.#recordDenial(audit);
 		else this.#recordNonDenial();
 

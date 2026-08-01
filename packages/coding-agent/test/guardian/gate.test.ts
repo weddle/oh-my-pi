@@ -370,6 +370,7 @@ describe("manager cutover and audit", () => {
 		await harness.gate.review(request({ resolvedArgs: { command: "echo secret" } }));
 		expect(harness.audits()[0].rationale).toBe("[MASKED] is safe");
 		expect(harness.audits()[0].argsPreview).not.toContain("secret");
+		expect(harness.audits()[0].action).toEqual({ type: "command", command: "echo [MASKED]" });
 		expect(harness.displayed[0].details.rationale).not.toContain("secret");
 	});
 
