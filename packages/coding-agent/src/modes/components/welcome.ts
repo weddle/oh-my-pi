@@ -7,12 +7,11 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@oh-my-pi/pi-tui";
-import { APP_NAME } from "@oh-my-pi/pi-utils";
 import { theme } from "../../modes/theme/theme";
 import tipsText from "./tips.txt" with { type: "text" };
 
 /** Visible product identity: this build is the Guardian fork, not upstream omp. */
-export const WELCOME_BRAND = `${APP_NAME} guardian fork`;
+export const WELCOME_BRAND = "gomp — guardian of my pi";
 
 /** Tips embedded at build time, one per line; blanks dropped. */
 const TIPS: readonly string[] = tipsText

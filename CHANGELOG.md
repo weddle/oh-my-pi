@@ -3,14 +3,20 @@
 The Guardian fork's changelog. Entries are anchored to commits, newest first —
 the fork has no release versions and does not currently intend to add them.
 
-Two conventions:
+Three conventions:
 
 - **Every entry names the commit that introduced it.** `git show <hash>` is the
   authoritative detail; this file is the narrative index.
+- **Entries land one commit late.** A commit cannot contain its own hash, so an
+  entry is written by the *next* commit that touches this file; until then its
+  title carries `(pending)` in place of the hash. Commits that only edit this
+  file are not themselves recorded.
 - **The upstream base is tracked here.** Each rebase or upstream merge gets its
   own entry recording the new upstream commit (and tag when one exists), under
   the fork commit that performed it. The current base is always the newest
-  such entry.
+  such entry. A rebase entry additionally regenerates
+  [`README-omp.md`](README-omp.md) — the verbatim upstream README at the new
+  base — from that commit.
 
 **Current upstream base:** [`4df68d604`](https://github.com/can1357/oh-my-pi/commit/4df68d604)
 (tag `v17.2.1`, [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi)),
@@ -21,6 +27,41 @@ Upstream's own release history lives in
 which this fork leaves untouched to keep rebases clean.
 
 ---
+
+## (pending) — 2026-08-01 — gomp rebrand
+
+The fork is now **gomp** — "Guardian of my pi". The binary, CLI display name,
+help usage, generated completions, npm `bin` entry, and the `bun setup` dev
+link are all `gomp`; `bun scripts/build-local-gomp.ts` emits
+`packages/coding-agent/binaries/gomp-darwin-arm64`. A `gomp` install therefore
+never shadows an installed upstream `omp`.
+
+Every on-disk contract stays on the `omp` name for full backwards
+compatibility: `~/.omp/agent/`, `config.yml`, `models.yml`, session and
+rollout files, and log filenames are unchanged, so one config directory serves
+an upstream `omp` and a `gomp` side by side and sessions stay mutually
+resumable. `APP_NAME` in `packages/utils/src/dirs.ts` remains `"omp"` because
+it names that path contract; the new `CLI_NAME` (`"gomp"`) beside it names the
+binary and everything user-visible.
+
+Docs: `README.md` is now gomp's own README (fork delta, attribution,
+non-affiliation, and a **Compatibility with omp** section enumerating the
+additive config and session surface), and the verbatim upstream README at the
+pinned base is preserved as [`README-omp.md`](README-omp.md).
+
+This entry carries `(pending)` instead of a hash because the commit that makes
+the rename cannot contain its own hash; the next commit touching this file
+fills it in.
+
+## `170dd6c7f` — 2026-08-01 — Fork changelog and axis-split docs
+
+Introduced this commit-anchored root changelog, including upstream-base
+tracking (each rebase records the new base commit and tag), and returned
+`packages/coding-agent/CHANGELOG.md` to its upstream shape so rebases merge
+cleanly. Rewrote `README.md` and `docs/approval-mode.md` around the two-axis
+model — `tools.approvalMode` decides which tiers escalate, `guardian.reviewer`
+decides who answers — and documented the fork changelog convention in
+`AGENTS.md`.
 
 ## `b988f7845` — 2026-08-01 — Codex-parity verdict capture
 
