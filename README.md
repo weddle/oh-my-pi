@@ -56,7 +56,7 @@ failure is visible and written to the session audit log.
 
 The fork tracks no release versions of its own. Changes are recorded
 commit-anchored in [`CHANGELOG.md`](CHANGELOG.md), which also records the
-**current upstream base** — presently `4df68d604` (upstream tag `v17.2.1`) —
+**current upstream base** — presently `8baa3300b` (upstream tag `v17.2.3`) —
 and gains a new base entry at every future rebase. The working branch is
 `guardian-omp`.
 
@@ -458,7 +458,7 @@ the SDK, statusline and themes, memory, and extensibility are upstream Oh My
 Pi's work and behave exactly as upstream documents them. Rather than restate
 that material and slowly desync from it, this fork carries it verbatim:
 [**README-omp.md**](README-omp.md) is upstream's README at the pinned base
-`4df68d604` (tag `v17.2.1`), regenerated at every rebase. For anything newer
+`8baa3300b` (tag `v17.2.3`), regenerated at every rebase. For anything newer
 than that base, see [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi)
 and [omp.sh](https://omp.sh).
 
@@ -480,7 +480,7 @@ explicit and reviewable:
   cleanly.
 
 The current Guardian line began at omp `v17.1.6` and is verified through
-upstream omp `v17.2.1` (`4df68d604384`). Compatibility with later upstream
+upstream omp `v17.2.3` (`8baa3300b`). Compatibility with later upstream
 changes should not be assumed until they are integrated and pass the fork's
 verification suite.
 

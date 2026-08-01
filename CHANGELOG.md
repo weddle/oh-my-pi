@@ -18,15 +18,30 @@ Three conventions:
   [`README-omp.md`](README-omp.md) — the verbatim upstream README at the new
   base — from that commit.
 
-**Current upstream base:** [`4df68d604`](https://github.com/can1357/oh-my-pi/commit/4df68d604)
-(tag `v17.2.1`, [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi)),
-merged in `184c2d1b7` (2026-07-30).
+**Current upstream base:** [`8baa3300b`](https://github.com/can1357/oh-my-pi/commit/8baa3300b)
+(tag `v17.2.3`, [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi)),
+rebased onto in `(pending)` (2026-08-01).
 
 Upstream's own release history lives in
 [`packages/coding-agent/CHANGELOG.md`](packages/coding-agent/CHANGELOG.md),
 which this fork leaves untouched to keep rebases clean.
 
 ---
+
+## (pending) — 2026-08-01 — Rebase onto upstream `v17.2.3`
+
+Rebased the fork from upstream base `4df68d604` (`v17.2.1`) onto
+[`8baa3300b`](https://github.com/can1357/oh-my-pi/commit/8baa3300b)
+(`v17.2.3`, 241 upstream commits). The series was normalized to a linear
+patch set in the process: the pre-`v17.2.1` Guardian line (28 commits,
+`45736d032..d49c4c07b`, previously reconciled via merge `184c2d1b7`) is now
+a single squashed `guardian: core reviewer runtime` commit, followed by the
+post-integration commits replayed in order. The v17.2.1-era Bazel lock
+refresh (`9542fa75d`) was dropped as superseded by upstream's lock.
+Pre-rebase history — including every commit hash named in entries below —
+is preserved at tag
+[`guardian-omp@v17.2.1`](https://github.com/weddle/oh-my-pi/tree/guardian-omp@v17.2.1).
+`README-omp.md` regenerated from the new base.
 
 ## `23d9c6d26` — 2026-08-01 — Branch rename: `guardian-omp`
 
