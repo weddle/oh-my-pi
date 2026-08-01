@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { TERMINAL } from "@oh-my-pi/pi-tui";
 import { formatDuration, formatNumber, getProjectDir, pathIsWithin, relativePathWithinRoot } from "@oh-my-pi/pi-utils";
+import { type GuardianPosture, getGuardianPosture } from "../../../guardian/posture";
 import { type ThemeColor, theme } from "../../../modes/theme/theme";
 import { shortenPath, TRUNCATE_LENGTHS, truncateToWidth } from "../../../tools/render-utils";
 import { getSessionAccentAnsi, getSessionAccentHex } from "../../../utils/session-color";
@@ -166,6 +167,58 @@ const modelSegment: StatusLineSegment = {
 		}
 
 		return { content, visible: true };
+	},
+};
+
+function shortModelId(selector: string): string {
+	const slash = selector.lastIndexOf("/");
+	return slash === -1 ? selector : selector.slice(slash + 1);
+}
+
+const guardianSegment: StatusLineSegment = {
+	id: "guardian",
+	render(ctx) {
+		// Defensive: partial session mocks (and exotic embedders) may lack
+		// settings or a full model registry; a status segment must never throw.
+		let posture: GuardianPosture;
+		try {
+			posture = getGuardianPosture(ctx.session.settings, ctx.session.modelRegistry, true);
+		} catch {
+			return { content: "", visible: false };
+		}
+		const opts = ctx.options.guardian ?? {};
+		let glyph: string;
+		let label = "";
+		let color: ThemeColor;
+
+		if (posture.activeForSurface) {
+			glyph = theme.symbol("icon.guardian");
+			if (!posture.reviewerModel.available) {
+				color = "warning";
+				label = "!";
+			} else if (posture.reviewerModel.viaFallback) {
+				color = "warning";
+				if (opts.showModel !== false) {
+					label = shortModelId(posture.reviewerModel.selector);
+				}
+			} else {
+				color = "success";
+			}
+		} else if (posture.reviewer === "headless") {
+			glyph = theme.symbol("icon.guardian");
+			color = "dim";
+			label = "hl";
+		} else {
+			glyph = theme.symbol("icon.guardianOff");
+			color = "dim";
+		}
+
+		const subagents =
+			opts.showSubagents !== false && posture.subagentsResolved !== "off"
+				? ` ${theme.symbol("icon.guardianSubagents")}`
+				: "";
+		const content = label ? `${glyph} ${label}` : glyph;
+		return { content: theme.fg(color, `${content}${subagents}`), visible: true };
 	},
 };
 
@@ -675,6 +728,7 @@ const usageSegment: StatusLineSegment = {
 export const SEGMENTS: Record<StatusLineSegmentId, StatusLineSegment> = {
 	pi: piSegment,
 	model: modelSegment,
+	guardian: guardianSegment,
 	mode: modeSegment,
 	path: pathSegment,
 	git: gitSegment,

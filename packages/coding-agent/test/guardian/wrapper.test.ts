@@ -40,7 +40,7 @@ function approvalGrant(maxTier: ToolTier, rootToolCallId = "root"): ToolApproval
 		rootToolCallId,
 		parentToolCallId: rootToolCallId,
 		maxTier,
-		approvalMode: "ask",
+		approvalMode: "always-ask",
 		source: "human",
 		coverage: { coveredCallIds: new Set(), overflowCount: 0 },
 	};
@@ -53,7 +53,7 @@ function createHarness(
 		outcome?: GuardianOutcome;
 		reviewError?: Error;
 		userPolicies?: Record<string, unknown>;
-		approvalMode?: "ask" | "approve-for-me" | "write" | "yolo";
+		approvalMode?: "always-ask" | "write" | "yolo";
 		toolApproval?: ToolApproval;
 		reviewerMissing?: { missingReviewer: string; primaryModel: string };
 		fallbackDecision?: "use-primary" | "ask";
@@ -62,10 +62,15 @@ function createHarness(
 	} = {},
 ) {
 	let hasUI = options.hasUI ?? true;
-	let approvalMode = options.approvalMode ?? "ask";
+	let approvalMode = options.approvalMode ?? "always-ask";
 	const events: ApprovalEvent[] = [];
 	const sequence: string[] = [];
 	const executionContexts: AgentToolContext[] = [];
+	let guardianReviewer: "always" | "headless" | "off" = "always";
+	const degradedMessages: string[] = [];
+	const settingsOverride = vi.fn((path: string, value: unknown) => {
+		if (path === "guardian.reviewer") guardianReviewer = value as typeof guardianReviewer;
+	});
 	const execute = vi.fn(
 		async (
 			_toolCallId: string,
@@ -88,7 +93,13 @@ function createHarness(
 		) => {
 			if (!options.reviewerMissing || !choose) return "guardian" as const;
 			const decision = await choose(options.reviewerMissing);
-			return decision === "ask" ? ("ask" as const) : ("guardian" as const);
+			if (decision !== "ask") return "guardian" as const;
+			settingsOverride("guardian.reviewer", "off");
+			degradedMessages.push(
+				`Guardian reviewer ${options.reviewerMissing.missingReviewer} is unavailable and was declined; Guardian is off — ` +
+					`approval mode ${approvalMode} now governs.`,
+			);
+			return "ask" as const;
 		},
 	);
 	const review = vi.fn(async () => {
@@ -136,9 +147,11 @@ function createHarness(
 	const settings = {
 		get: (path: string) => {
 			if (path === "tools.approvalMode") return approvalMode;
+			if (path === "guardian.reviewer") return guardianReviewer;
 			if (path === "tools.approval") return options.userPolicies ?? {};
 			return undefined;
 		},
+		override: settingsOverride,
 	} as unknown as Settings;
 
 	return {
@@ -158,10 +171,12 @@ function createHarness(
 		review,
 		prepareReviewer,
 		select,
+		settingsOverride,
+		degradedMessages,
 		setHasUI: (next: boolean) => {
 			hasUI = next;
 		},
-		setApprovalMode: (next: "ask" | "approve-for-me" | "write" | "yolo") => {
+		setApprovalMode: (next: "always-ask" | "write" | "yolo") => {
 			approvalMode = next;
 		},
 	};
@@ -181,16 +196,22 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 			),
 		).rejects.toThrow('Tool "dangerous_tool" is blocked by user policy.');
 
-		expect(harness.isEnabledForSurface).not.toHaveBeenCalled();
+		expect(harness.isEnabledForSurface).toHaveBeenCalledWith(true);
 		expect(harness.review).not.toHaveBeenCalled();
 		expect(harness.events).toEqual([]);
 		expect(harness.execute).not.toHaveBeenCalled();
 	});
 
-	it("does not review a call that existing approval policy already allowed", async () => {
+	it("does not review a yolo call when no Guardian is present", async () => {
 		const harness = createHarness({ approvalMode: "yolo" });
 
-		await harness.wrapper.execute("already-approved", {} as never, undefined, undefined, harness.context());
+		await harness.wrapper.execute(
+			"already-approved",
+			{} as never,
+			undefined,
+			undefined,
+			harness.context({ guardian: undefined }),
+		);
 
 		expect(harness.isEnabledForSurface).not.toHaveBeenCalled();
 		expect(harness.review).not.toHaveBeenCalled();
@@ -213,7 +234,7 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 
 		await harness.wrapper.execute("safety-human", {} as never, undefined, undefined, context);
 
-		expect(harness.isEnabledForSurface).not.toHaveBeenCalled();
+		expect(harness.isEnabledForSurface).toHaveBeenCalledWith(true);
 		expect(harness.review).not.toHaveBeenCalled();
 		expect(harness.select).toHaveBeenCalledTimes(1);
 		const childContext = deriveChildToolContext(harness.executionContexts[0]);
@@ -242,7 +263,7 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 			harness.wrapper.execute("safety-headless", {} as never, undefined, undefined, context),
 		).rejects.toThrow('Tool "dangerous_tool" has pending provider safety checks but no interactive UI is available.');
 
-		expect(harness.isEnabledForSurface).not.toHaveBeenCalled();
+		expect(harness.isEnabledForSurface).toHaveBeenCalledWith(false);
 		expect(harness.review).not.toHaveBeenCalled();
 		expect(harness.events).toEqual([
 			{ type: "tool_approval_requested", reason: "requires elevated authorization" },
@@ -250,37 +271,48 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 		]);
 	});
 
-	it("re-evaluates a live guardian mode for interactive and headless ordinary escalations", async () => {
-		let mode: "auto" | "approve-for-me" | "off" = "auto";
+	it("re-evaluates a live Guardian reviewer for interactive and headless ordinary escalations", async () => {
+		let reviewer: "always" | "headless" | "off" = "headless";
 		const harness = createHarness({
-			guardianEnabled: hasUI => mode === "approve-for-me" || (mode === "auto" && !hasUI),
+			guardianEnabled: hasUI => reviewer === "always" || (reviewer === "headless" && !hasUI),
 		});
 		const context = harness.context();
 
-		// Interactive auto stays human-reviewed.
-		await harness.wrapper.execute("interactive-auto", {} as never, undefined, undefined, context);
-		mode = "approve-for-me";
-		// The same wrapper and context consult live enablement and now delegates.
+		// A headless reviewer leaves interactive approval to the human.
+		await harness.wrapper.execute("interactive-headless", {} as never, undefined, undefined, context);
+		reviewer = "always";
+		// The same wrapper and context consult live enablement and now delegate.
 		await harness.wrapper.execute("interactive-delegated", {} as never, undefined, undefined, context);
-		mode = "off";
+		reviewer = "off";
 		await harness.wrapper.execute("interactive-off", {} as never, undefined, undefined, context);
 
 		harness.setHasUI(false);
-		mode = "auto";
-		await harness.wrapper.execute("headless-auto", {} as never, undefined, undefined, context);
-		mode = "off";
+		reviewer = "headless";
+		await harness.wrapper.execute("headless-reviewed", {} as never, undefined, undefined, context);
+		reviewer = "off";
 		await expect(harness.wrapper.execute("headless-off", {} as never, undefined, undefined, context)).rejects.toThrow(
 			'Tool "dangerous_tool" requires approval but no interactive UI available.',
 		);
 
-		expect(harness.isEnabledForSurface.mock.calls.map(([hasUI]) => hasUI)).toEqual([true, true, true, false, false]);
+		expect(harness.isEnabledForSurface.mock.calls.map(([hasUI]) => hasUI)).toEqual([
+			true,
+			true,
+			true,
+			true,
+			true,
+			true,
+			false,
+			false,
+			false,
+			false,
+		]);
 		expect(harness.review).toHaveBeenCalledTimes(2);
 		expect(harness.select).toHaveBeenCalledTimes(2);
 		expect(harness.execute).toHaveBeenCalledTimes(4);
 	});
 
-	it("routes approve-for-me through Guardian and skips the human prompt", async () => {
-		const harness = createHarness({ approvalMode: "approve-for-me", outcome: ALLOW });
+	it("lifts yolo to always-ask when Guardian is active and skips the human prompt", async () => {
+		const harness = createHarness({ approvalMode: "yolo", guardianEnabled: () => true, outcome: ALLOW });
 
 		const signal = new AbortController().signal;
 		await harness.wrapper.execute(
@@ -295,7 +327,7 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 			toolName: "dangerous_tool",
 			resolvedArgs: { command: "deploy --dry-run" },
 			escalationReason: "requires elevated authorization",
-			approvalMode: "approve-for-me",
+			approvalMode: "always-ask",
 			signal,
 		});
 
@@ -309,14 +341,15 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 			rootToolCallId: "guardian-allow",
 			parentToolCallId: "guardian-allow",
 			maxTier: "exec",
-			approvalMode: "approve-for-me",
+			approvalMode: "always-ask",
 			source: "guardian",
 		});
 	});
 
 	it("asks before substituting the primary model and then runs Guardian review", async () => {
 		const harness = createHarness({
-			approvalMode: "approve-for-me",
+			approvalMode: "yolo",
+			guardianEnabled: () => true,
 			reviewerMissing: {
 				missingReviewer: "openai-codex/codex-auto-review",
 				primaryModel: "openrouter/example/arbitrary-model",
@@ -343,9 +376,10 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 		]);
 	});
 
-	it("falls through to human approval after switching to Ask", async () => {
+	it("turns the reviewer off and falls through to human approval when substitution is declined", async () => {
 		const harness = createHarness({
-			approvalMode: "approve-for-me",
+			approvalMode: "yolo",
+			guardianEnabled: () => true,
 			reviewerMissing: {
 				missingReviewer: "missing/reviewer",
 				primaryModel: "arbitrary/default",
@@ -356,6 +390,10 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 		await harness.wrapper.execute("guardian-fallback-ask", {} as never, undefined, undefined, harness.context());
 
 		expect(harness.prepareReviewer).toHaveBeenCalledTimes(1);
+		expect(harness.settingsOverride).toHaveBeenCalledWith("guardian.reviewer", "off");
+		expect(harness.degradedMessages).toEqual([
+			"Guardian reviewer missing/reviewer is unavailable and was declined; Guardian is off — approval mode yolo now governs.",
+		]);
 		expect(harness.review).not.toHaveBeenCalled();
 		expect(harness.select).toHaveBeenCalledTimes(2);
 		expect(harness.events).toEqual([
@@ -452,7 +490,7 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 				rootToolCallId: `root-${requestedTier}`,
 				parentToolCallId: `covered-${requestedTier}`,
 				maxTier: "exec",
-				approvalMode: "ask",
+				approvalMode: "always-ask",
 				source: "inherited",
 			});
 			expect(grant.coverage.coveredCallIds).toEqual(new Set([`covered-${requestedTier}`]));
@@ -575,7 +613,7 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 			),
 		).rejects.toThrow('Tool "dangerous_tool" is blocked by tool policy.\nReason: test tool deny');
 
-		expect(harness.isEnabledForSurface).not.toHaveBeenCalled();
+		expect(harness.isEnabledForSurface).toHaveBeenCalledWith(true);
 		expect(harness.events).toEqual([]);
 		expect(harness.execute).not.toHaveBeenCalled();
 	});
@@ -619,7 +657,7 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 			rootToolCallId: "root",
 			parentToolCallId: "approved-exec-child",
 			maxTier: "exec",
-			approvalMode: "ask",
+			approvalMode: "always-ask",
 			source: "guardian",
 		});
 
@@ -638,14 +676,14 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 
 	it("keeps an approved root's original permissive mode live only inside that in-flight action tree", async () => {
 		const nestedHarness = createHarness({ hasUI: false });
-		let setRootMode: ((next: "ask" | "approve-for-me" | "write" | "yolo") => void) | undefined;
+		let setRootMode: ((next: "always-ask" | "write" | "yolo") => void) | undefined;
 		const rootHarness = createHarness({
 			approvalMode: "yolo",
 			hasUI: false,
 			guardianEnabled: () => false,
 			onExecute: async executionContext => {
 				if (!setRootMode) throw new Error("Root mode setter unavailable");
-				setRootMode("ask");
+				setRootMode("always-ask");
 				await nestedHarness.wrapper.execute(
 					"mode-change-descendant",
 					{} as never,
@@ -677,9 +715,9 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 
 	it("does not let a newly permissive mode widen an in-flight root, but applies it to the next root", async () => {
 		const nestedHarness = createHarness({ hasUI: false });
-		let setRootMode: ((next: "ask" | "approve-for-me" | "write" | "yolo") => void) | undefined;
+		let setRootMode: ((next: "always-ask" | "write" | "yolo") => void) | undefined;
 		const rootHarness = createHarness({
-			approvalMode: "ask",
+			approvalMode: "always-ask",
 			toolApproval: "read",
 			hasUI: false,
 			guardianEnabled: () => false,
@@ -704,7 +742,7 @@ describe("ExtensionToolWrapper guardian ordering", () => {
 		expect(nestedHarness.execute).not.toHaveBeenCalled();
 		expect(rootHarness.executionContexts[0].approvalGrant).toMatchObject({
 			rootToolCallId: "ask-mode-root",
-			approvalMode: "ask",
+			approvalMode: "always-ask",
 			maxTier: "read",
 		});
 

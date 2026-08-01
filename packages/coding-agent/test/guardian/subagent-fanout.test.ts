@@ -187,60 +187,86 @@ afterEach(() => {
 });
 
 describe("createSubagentSettings off — legacy yolo", () => {
-	it("stamps yolo and keeps the child's Guardian disabled even when the parent uses approve-for-me", () => {
-		const parent = Settings.isolated({ "guardian.subagents": "off", "tools.approvalMode": "approve-for-me" });
+	it("stamps yolo with a disabled child reviewer even when the root reviewer is active", () => {
+		const parent = Settings.isolated({
+			"guardian.subagents": "off",
+			"guardian.reviewer": "always",
+			"tools.approvalMode": "yolo",
+		});
 		const child = createSubagentSettings(parent);
 
 		expect(child.get("tools.approvalMode")).toBe("yolo");
+		expect(child.get("guardian.reviewer")).toBe("off");
 		const h = buildAgentGate(child, true);
 		expect(h.gate.isEnabledForSurface(false)).toBe(false);
 		expect(h.gate.isEnabledForSurface(true)).toBe(false);
 	});
 });
 
-describe("createSubagentSettings auto — follows the root approval mode", () => {
-	it("guards children of an approve-for-me root at ask, and keeps guarding grandchildren", () => {
-		// The regression this exists to prevent: an `approve-for-me` root whose
-		// children silently ran at yolo because `guardian.subagents` defaulted off.
+describe("createSubagentSettings auto — follows the root reviewer", () => {
+	it("guards children of an active root at always-ask and keeps guarding grandchildren", () => {
+		// The regression this exists to prevent: an active root reviewer whose
+		// children silently run at yolo because `guardian.subagents` defaulted off.
 		// `ask` mirrors the root so a child is not less-reviewed than its parent,
 		// and so `xd://` device calls (which travel via the `write` tool) are seen.
-		const parent = Settings.isolated({ "guardian.subagents": "auto", "tools.approvalMode": "approve-for-me" });
+		const parent = Settings.isolated({
+			"guardian.subagents": "auto",
+			"guardian.reviewer": "always",
+			"tools.approvalMode": "yolo",
+		});
 		const child = createSubagentSettings(parent);
 
-		expect(child.get("tools.approvalMode")).toBe("ask");
-		// The resolved mode must be stamped, not left as `auto`: the child's own
-		// approval mode is no longer `approve-for-me`, so a lazily-resolved `auto`
-		// would collapse to `off` here and disable the child's gate.
+		expect(child.get("tools.approvalMode")).toBe("always-ask");
+		expect(child.get("guardian.reviewer")).toBe("always");
+		// The resolved mode must be stamped, not left as `auto`: the child gets
+		// concrete approval and reviewer settings, so grandchildren retain it.
 		expect(child.get("guardian.subagents")).toBe("ask");
 		expect(buildAgentGate(child, true).gate.isEnabledForSurface(false)).toBe(true);
 
 		const grandchild = createSubagentSettings(child);
-		expect(grandchild.get("tools.approvalMode")).toBe("ask");
+		expect(grandchild.get("tools.approvalMode")).toBe("always-ask");
+		expect(grandchild.get("guardian.reviewer")).toBe("always");
 		expect(grandchild.get("guardian.subagents")).toBe("ask");
 		expect(buildAgentGate(grandchild, true).gate.isEnabledForSurface(false)).toBe(true);
 	});
 
-	it("leaves children of a yolo root unattended, preserving legacy behavior", () => {
-		const parent = Settings.isolated({ "guardian.subagents": "auto", "tools.approvalMode": "yolo" });
+	it("treats a headless root reviewer as active when resolving auto", () => {
+		const parent = Settings.isolated({ "guardian.subagents": "auto", "guardian.reviewer": "headless" });
+		const child = createSubagentSettings(parent);
+
+		expect(child.get("tools.approvalMode")).toBe("always-ask");
+		expect(child.get("guardian.reviewer")).toBe("always");
+		expect(child.get("guardian.subagents")).toBe("ask");
+	});
+
+	it("leaves children of a root with reviewer off unattended, preserving legacy behavior", () => {
+		const parent = Settings.isolated({
+			"guardian.subagents": "auto",
+			"guardian.reviewer": "off",
+			"tools.approvalMode": "yolo",
+		});
 		const child = createSubagentSettings(parent);
 
 		expect(child.get("tools.approvalMode")).toBe("yolo");
+		expect(child.get("guardian.reviewer")).toBe("off");
 		expect(child.get("guardian.subagents")).toBe("off");
 		expect(buildAgentGate(child, true).gate.isEnabledForSurface(false)).toBe(false);
 	});
 
-	it("honors an explicit off even under an approve-for-me root", () => {
-		const parent = Settings.isolated({ "guardian.subagents": "off", "tools.approvalMode": "approve-for-me" });
-		expect(createSubagentSettings(parent).get("tools.approvalMode")).toBe("yolo");
+	it("honors an explicit off even under an active root reviewer", () => {
+		const parent = Settings.isolated({ "guardian.subagents": "off", "guardian.reviewer": "always" });
+		const child = createSubagentSettings(parent);
+		expect(child.get("tools.approvalMode")).toBe("yolo");
+		expect(child.get("guardian.reviewer")).toBe("off");
 	});
 });
 
 describe("createSubagentSettings write — real child approval mode", () => {
-	it("stamps write and denies an exec-tier call through the child's own gate and audit", async () => {
+	it("stamps write with an active child reviewer and denies an exec-tier call through the child's own gate and audit", async () => {
 		const parent = Settings.isolated({ "guardian.subagents": "write" });
 		const child = createSubagentSettings(parent);
 		expect(child.get("tools.approvalMode")).toBe("write");
-
+		expect(child.get("guardian.reviewer")).toBe("always");
 		const h = buildAgentGate(child, true, [AUTO_REVIEW_MODEL, PRIMARY_MODEL]);
 		expect(h.gate.isEnabledForSurface(false)).toBe(true);
 
@@ -325,9 +351,9 @@ describe("createSubagentSettings nested inheritance", () => {
 
 	it("lets an explicit createSubagentSettings override win over the guardian.subagents-derived stamp", () => {
 		const parent = Settings.isolated({ "guardian.subagents": "write" });
-		const child = createSubagentSettings(parent, { "tools.approvalMode": "ask" });
+		const child = createSubagentSettings(parent, { "tools.approvalMode": "always-ask" });
 
-		expect(child.get("tools.approvalMode")).toBe("ask");
+		expect(child.get("tools.approvalMode")).toBe("always-ask");
 	});
 });
 

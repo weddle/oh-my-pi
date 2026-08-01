@@ -5,11 +5,11 @@
  * each other.
  */
 import {
-	GUARDIAN_SUBAGENTS_OPTIONS,
 	GUARDIAN_SUBAGENTS_VALUES,
 	type GuardianSubagentsMode,
 	ROOT_APPROVAL_MODE_OPTIONS,
 } from "../../config/settings-schema";
+import type { GuardianPosture } from "../../guardian/posture";
 import type { GuardianDeniedAction } from "../../guardian/types";
 import { APPROVAL_MODE_VALUES, type ApprovalMode } from "../../tools/approval";
 
@@ -24,17 +24,71 @@ export function formatRootApprovalModeStatus(mode: ApprovalMode): string {
 	return option ? `Approval mode: ${option.label} — ${option.description}` : `Approval mode: ${mode}`;
 }
 
+/** Retain the former `ask` spelling for one release as an approval-mode alias. */
+export function resolveRootApprovalModeAlias(value: string): ApprovalMode | undefined {
+	return value === "ask" ? "always-ask" : isRootApprovalMode(value) ? value : undefined;
+}
+
 /** Narrow a lowercased `/guardian subagents` verb to a valid `guardian.subagents` value. */
 export function isGuardianSubagentsMode(value: string): value is GuardianSubagentsMode {
 	return (GUARDIAN_SUBAGENTS_VALUES as readonly string[]).includes(value);
 }
 
-/** `label — description` for a subagents mode, read from the settings schema so status output and the `/settings` submenu never say different things. */
-export function formatGuardianSubagentsStatus(mode: GuardianSubagentsMode): string {
-	const option = GUARDIAN_SUBAGENTS_OPTIONS.find(candidate => candidate.value === mode);
-	return option
-		? `Guardian approvals for subagents: ${option.label} — ${option.description}`
-		: `Guardian approvals for subagents: ${mode}`;
+/** The operating reviewer state rendered by every `/guardian` status surface. */
+export function formatGuardianStateLine(posture: GuardianPosture): string {
+	return `Guardian: ${posture.reviewer === "always" ? "on" : posture.reviewer}`;
+}
+
+/** Reviewer model provenance and catalog availability. */
+export function formatGuardianReviewerLine(posture: GuardianPosture): string {
+	const { reviewerModel } = posture;
+	return `Reviewer model: ${reviewerModel.selector} (${reviewerModel.explicit ? "explicit" : "default"} · ${
+		reviewerModel.available ? "available" : "UNAVAILABLE"
+	}${reviewerModel.viaFallback ? " · via fallback" : ""})`;
+}
+
+/** Stored approval mode plus the effective mode on this particular surface. */
+export function formatGuardianApprovalModeLine(posture: GuardianPosture): string {
+	const line = `Approval mode: ${posture.storedMode} (effective: ${posture.effectiveMode})`;
+	return posture.activeForSurface
+		? `${line} (overridden while Guardian is on — reads auto, write/exec reviewed)`
+		: line;
+}
+
+/** Raw and spawn-time-resolved Guardian policy for future children. */
+export function formatGuardianSubagentsLine(posture: GuardianPosture): string {
+	return `Subagents: ${posture.subagents} → ${posture.subagentsResolved} (applies to children spawned from now on)`;
+}
+
+/** Full diagnostic posture block for `/guardian status` and state changes. */
+export function formatGuardianStatus(posture: GuardianPosture): string {
+	return [
+		formatGuardianStateLine(posture),
+		formatGuardianApprovalModeLine(posture),
+		formatGuardianSubagentsLine(posture),
+		formatGuardianReviewerLine(posture),
+	].join("\n");
+}
+
+/** Legacy root-mode changes remain stored while this surface is reviewer-intercepted. */
+export function formatGuardianShadowedModeNotice(): string {
+	return "stored; no effect while Guardian is on; governs when Guardian is off.";
+}
+
+/** The stored root approval mode becomes authoritative as soon as Guardian is off. */
+export function formatGuardianOffStatus(posture: GuardianPosture): string {
+	const detail =
+		posture.storedMode === "yolo"
+			? "no prompts"
+			: posture.storedMode === "write"
+				? "prompts for exec"
+				: "prompts for write/exec";
+	return `Guardian: off — approval mode ${posture.storedMode} now governs (${detail}).`;
+}
+
+/** Confirmation after a session-scoped reviewer model change. */
+export function formatGuardianReviewerModelSet(posture: GuardianPosture): string {
+	return `Guardian reviewer model set. ${formatGuardianReviewerLine(posture)}`;
 }
 
 /**

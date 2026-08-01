@@ -268,44 +268,49 @@ afterEach(async () => {
 });
 
 describe("guardian enablement on a live session", () => {
-	it("follows root approval-mode changes on one running session", async () => {
+	it("follows guardian.reviewer changes on one running session", async () => {
 		const h = await harness();
 
-		// Default yolo has no ordinary escalation to delegate; the gate's
-		// headless auto fallback remains armed for explicit prompt policies.
-		expect(h.gate.isEnabledForSurface(true)).toBe(false);
-		expect(h.gate.isEnabledForSurface(false)).toBe(true);
-
-		h.settings.override("tools.approvalMode", "approve-for-me");
+		// The default reviewer is always active, independently of the stored
+		// approval mode. Changing that mode must not silently turn Guardian off.
 		expect(h.gate.isEnabledForSurface(true)).toBe(true);
 		expect(h.gate.isEnabledForSurface(false)).toBe(true);
 
-		h.settings.override("tools.approvalMode", "ask");
+		h.settings.override("tools.approvalMode", "always-ask");
+		expect(h.gate.isEnabledForSurface(true)).toBe(true);
+		expect(h.gate.isEnabledForSurface(false)).toBe(true);
+
+		h.settings.override("guardian.reviewer", "headless");
 		expect(h.gate.isEnabledForSurface(true)).toBe(false);
 		expect(h.gate.isEnabledForSurface(false)).toBe(true);
 
-		h.settings.override("guardian.mode", "off");
+		h.settings.override("guardian.reviewer", "off");
 		expect(h.gate.isEnabledForSurface(true)).toBe(false);
 		expect(h.gate.isEnabledForSurface(false)).toBe(false);
 
+		h.settings.clearOverride("guardian.reviewer");
+		expect(h.gate.isEnabledForSurface(true)).toBe(true);
+		expect(h.gate.isEnabledForSurface(false)).toBe(true);
 		h.settings.clearOverride("tools.approvalMode");
 		expect(h.settings.get("tools.approvalMode")).toBe("yolo");
 	});
 
-	it("leaves headless auto off with no Codex auth and no explicit reviewer role", async () => {
+	it("keeps reviewer enablement separate from reviewer availability", async () => {
 		const h = await harness({ reviewerModels: [PRIMARY_MODEL] });
 
-		expect(h.gate.isEnabledForSurface(false)).toBe(false);
-		expect(h.gate.isEnabledForSurface(true)).toBe(false);
+		expect(h.gate.isEnabledForSurface(false)).toBe(true);
+		expect(h.gate.isEnabledForSurface(true)).toBe(true);
 	});
 
-	it("enables headless auto for an explicit role and still fails that review closed", async () => {
+	it("enables a headless reviewer for an explicit role and still fails that review closed", async () => {
 		const h = await harness({ reviewerModels: [PRIMARY_MODEL], roles: { guardian: "nowhere/missing-reviewer" } });
 		const calls = scriptReviews([]);
+		h.settings.override("guardian.reviewer", "headless");
 
 		// Enablement and resolution are separate concerns: the surface stays on,
 		// and a named-but-missing reviewer blocks the action instead of quietly
 		// falling back to the default or the primary.
+		expect(h.gate.isEnabledForSurface(true)).toBe(false);
 		expect(h.gate.isEnabledForSurface(false)).toBe(true);
 		expect(await h.gate.review(reviewRequest())).toMatchObject({ kind: "unavailable", reason: "no-model" });
 		expect(calls).toHaveLength(0);

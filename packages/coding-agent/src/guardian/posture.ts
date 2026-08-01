@@ -73,9 +73,7 @@ export function getGuardianPosture(
 			available: resolution.model !== undefined,
 			explicit: explicitRole !== undefined,
 			viaFallback:
-				resolution.model !== undefined &&
-				resolution.selector !== primarySelector &&
-				!primarySelector.includes("*"),
+				resolution.model !== undefined && resolution.selector !== primarySelector && !primarySelector.includes("*"),
 		},
 	};
 }

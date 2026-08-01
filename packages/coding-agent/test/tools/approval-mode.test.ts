@@ -35,7 +35,7 @@ function approvalGrant(maxTier: ToolTier): ToolApprovalGrant {
 		rootToolCallId: "approval-mode-root",
 		parentToolCallId: "approval-mode-root",
 		maxTier,
-		approvalMode: "ask",
+		approvalMode: "always-ask",
 		source: "human",
 		coverage: { coveredCallIds: new Set(), overflowCount: 0 },
 	};
@@ -160,10 +160,10 @@ describe("tools.approvalMode setting", () => {
 		expect(textOf(result)).toContain("ok");
 	});
 
-	it("ask mode rejects exec tools when no UI is available", async () => {
-		const settings = approvalSettings({ "tools.approvalMode": "ask" });
+	it("always-ask mode rejects exec tools when no UI is available", async () => {
+		const settings = approvalSettings({ "tools.approvalMode": "always-ask" });
 		await expect(
-			bashTool().execute("ask", { command: "echo blocked" }, undefined, undefined, {
+			bashTool().execute("always-ask", { command: "echo blocked" }, undefined, undefined, {
 				settings,
 			} as AgentToolContext),
 		).rejects.toThrow(/requires approval but no interactive UI available/);
@@ -171,10 +171,10 @@ describe("tools.approvalMode setting", () => {
 
 	it("per-tool allow overrides are honored in every mode", async () => {
 		const settings = approvalSettings({
-			"tools.approvalMode": "ask",
+			"tools.approvalMode": "always-ask",
 			"tools.approval": { bash: "allow" },
 		});
-		const result = await bashTool().execute("ask-allow", { command: "echo allowed" }, undefined, undefined, {
+		const result = await bashTool().execute("always-ask-allow", { command: "echo allowed" }, undefined, undefined, {
 			settings,
 		} as AgentToolContext);
 		expect(textOf(result)).toContain("allowed");
@@ -222,7 +222,7 @@ describe("tools.approvalMode setting", () => {
 	});
 
 	it("CLI --auto-approve forces yolo mode for non-overriding tool calls", async () => {
-		const settings = approvalSettings({ "tools.approvalMode": "ask" });
+		const settings = approvalSettings({ "tools.approvalMode": "always-ask" });
 		const result = await bashTool().execute("cli-override", { command: "echo override" }, undefined, undefined, {
 			settings,
 			autoApprove: true,
@@ -231,7 +231,7 @@ describe("tools.approvalMode setting", () => {
 	});
 
 	it("CLI --auto-approve also bypasses safety-override patterns", async () => {
-		const settings = approvalSettings({ "tools.approvalMode": "ask" });
+		const settings = approvalSettings({ "tools.approvalMode": "always-ask" });
 		const result = await bashTool().execute(
 			"cli-critical",
 			{ command: "rm -f /tmp/bun-fake-timer-probe.test.ts" },
@@ -246,7 +246,7 @@ describe("tools.approvalMode setting", () => {
 	});
 
 	it("a covering grant suppresses the generic tier-only re-prompt", async () => {
-		const settings = approvalSettings({ "tools.approvalMode": "ask" });
+		const settings = approvalSettings({ "tools.approvalMode": "always-ask" });
 		const result = await bashTool().execute("nested-tier", { command: "echo dispatched" }, undefined, undefined, {
 			settings,
 			approvalGrant: approvalGrant("exec"),
@@ -256,7 +256,7 @@ describe("tools.approvalMode setting", () => {
 
 	it("a covering grant does not bypass explicit per-tool prompt or deny policies", async () => {
 		const promptSettings = approvalSettings({
-			"tools.approvalMode": "ask",
+			"tools.approvalMode": "always-ask",
 			"tools.approval": { bash: "prompt" },
 		});
 		await expect(
@@ -267,7 +267,7 @@ describe("tools.approvalMode setting", () => {
 		).rejects.toThrow(/requires approval but no interactive UI available/);
 
 		const denySettings = approvalSettings({
-			"tools.approvalMode": "ask",
+			"tools.approvalMode": "always-ask",
 			"tools.approval": { bash: "deny" },
 		});
 		await expect(

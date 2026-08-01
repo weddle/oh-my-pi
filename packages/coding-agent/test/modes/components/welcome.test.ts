@@ -1,6 +1,10 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { pickWeightedTip, WelcomeComponent } from "@oh-my-pi/pi-coding-agent/modes/components/welcome";
+import {
+	type GuardianStartupInfo,
+	pickWeightedTip,
+	WelcomeComponent,
+} from "@oh-my-pi/pi-coding-agent/modes/components/welcome";
 import { initTheme, theme } from "@oh-my-pi/pi-coding-agent/modes/theme/theme";
 
 describe("WelcomeComponent tips", () => {
@@ -60,5 +64,68 @@ describe("WelcomeComponent tips", () => {
 		expect(newMax).toBeGreaterThan(0);
 		expect(newMax).toBeGreaterThan(ordinaryMax);
 		expect(pickWeightedTip([], 0.5)).toBe("");
+	});
+
+	it("renders Guardian posture states fitted to the left column", () => {
+		// The left column is ~26 cells in the two-column layout, so the on-state
+		// compacts to its shortest prefix form; headless/off compact one step.
+		const states: Array<[GuardianStartupInfo, string]> = [
+			[
+				{
+					reviewer: "always",
+					activeForSurface: true,
+					storedMode: "yolo",
+					effectiveMode: "always-ask",
+					subagentsResolved: "ask",
+					reviewerModel: { selector: "codex-auto-review", available: true },
+				},
+				"⛨ Guardian on ✓",
+			],
+			[
+				{
+					reviewer: "headless",
+					activeForSurface: false,
+					storedMode: "yolo",
+					effectiveMode: "yolo",
+					subagentsResolved: "ask",
+					reviewerModel: { selector: "codex-auto-review", available: true },
+				},
+				"⛨ Guardian headless",
+			],
+			[
+				{
+					reviewer: "off",
+					activeForSurface: false,
+					storedMode: "write",
+					effectiveMode: "write",
+					subagentsResolved: "off",
+					reviewerModel: { selector: "codex-auto-review", available: false },
+				},
+				"⛨ Guardian off",
+			],
+		];
+
+		for (const [guardianInfo, expected] of states) {
+			const rendered = Bun.stripANSI(
+				new WelcomeComponent("1.0.0", "model", "provider", [], [], guardianInfo).render(120).join("\n"),
+			);
+			expect(rendered).toContain(expected);
+		}
+
+		// The guardian line never widens the left column: the right column
+		// (tips) must survive an on-state with a long reviewer selector.
+		const narrowOn: GuardianStartupInfo = {
+			reviewer: "always",
+			activeForSurface: true,
+			storedMode: "yolo",
+			effectiveMode: "always-ask",
+			subagentsResolved: "ask",
+			reviewerModel: { selector: "openai-codex/codex-auto-review", available: true },
+		};
+		const narrowRendered = Bun.stripANSI(
+			new WelcomeComponent("1.0.0", "model", "provider", [], [], narrowOn).render(80).join("\n"),
+		);
+		expect(narrowRendered).toContain("⛨ Guardian on ✓");
+		expect(narrowRendered).toContain("Tips");
 	});
 });

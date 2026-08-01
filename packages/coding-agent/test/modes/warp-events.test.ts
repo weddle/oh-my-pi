@@ -772,7 +772,7 @@ describe("Warp CLI-agent events", () => {
 			sessionId: "session-123",
 			toolCallId: "tool-call-123",
 			toolName: "bash",
-			approvalMode: "ask",
+			approvalMode: "always-ask",
 		});
 
 		const osc = write.mock.calls[0]?.[0] as string;

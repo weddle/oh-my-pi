@@ -42,7 +42,7 @@ function approvalGrant(): ToolApprovalGrant {
 		rootToolCallId: "python-root",
 		parentToolCallId: "python-root",
 		maxTier: "exec",
-		approvalMode: "ask",
+		approvalMode: "always-ask",
 		source: "human",
 		coverage: { coveredCallIds: new Set(), overflowCount: 0 },
 	};
@@ -211,7 +211,7 @@ describe("Python tool bridge HTTP server", () => {
 		const unregister = registerPyToolBridge("wrapped-session", "run-wrapped", {
 			toolSession: session,
 			parentContext: {
-				settings: { get: (key: string) => (key === "tools.approvalMode" ? "ask" : {}) },
+				settings: { get: (key: string) => (key === "tools.approvalMode" ? "always-ask" : {}) },
 				approvalGrant: grant,
 			} as unknown as AgentToolContext,
 		});

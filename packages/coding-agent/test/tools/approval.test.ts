@@ -51,12 +51,9 @@ function bashApproval(command: string, settingsOverrides: Record<string, unknown
 
 describe("resolveApproval tier matrix", () => {
 	const cases: Array<[ApprovalMode, "read" | "write" | "exec", "allow" | "prompt"]> = [
-		["ask", "read", "allow"],
-		["ask", "write", "prompt"],
-		["ask", "exec", "prompt"],
-		["approve-for-me", "read", "allow"],
-		["approve-for-me", "write", "prompt"],
-		["approve-for-me", "exec", "prompt"],
+		["always-ask", "read", "allow"],
+		["always-ask", "write", "prompt"],
+		["always-ask", "exec", "prompt"],
 		["write", "read", "allow"],
 		["write", "write", "allow"],
 		["write", "exec", "prompt"],
@@ -116,14 +113,14 @@ describe("resolveApproval override and user policy", () => {
 
 	it("valid user policy overrides mode and tier when no tool override is active", () => {
 		const writeTool = tool("write", "write");
-		expect(resolveApproval(writeTool, {}, "ask", { write: "allow" }).policy).toBe("allow");
+		expect(resolveApproval(writeTool, {}, "always-ask", { write: "allow" }).policy).toBe("allow");
 		expect(resolveApproval(writeTool, {}, "yolo", { write: "prompt" }).policy).toBe("prompt");
 		expect(resolveApproval(writeTool, {}, "yolo", { write: "deny" }).policy).toBe("deny");
 	});
 
 	it("ignores invalid user policy values", () => {
 		const writeTool = tool("write", "write");
-		expect(resolveApproval(writeTool, {}, "ask", { write: "yes" }).policy).toBe("prompt");
+		expect(resolveApproval(writeTool, {}, "always-ask", { write: "yes" }).policy).toBe("prompt");
 		expect(resolveApproval(writeTool, {}, "write", { write: 1 }).policy).toBe("allow");
 	});
 });
@@ -141,9 +138,9 @@ describe("MCP fallback and prompt formatting", () => {
 		expect(resolveApproval(subject, {}, "yolo")).toMatchObject({ policy: "allow", tier: "write" });
 	});
 
-	it("prompts for MCP tools with write approval in ask mode", () => {
+	it("prompts for MCP tools with write approval in always-ask mode", () => {
 		const subject = tool("mcp__server__safe", "write");
-		expect(resolveApproval(subject, {}, "ask")).toMatchObject({ policy: "prompt", tier: "write" });
+		expect(resolveApproval(subject, {}, "always-ask")).toMatchObject({ policy: "prompt", tier: "write" });
 	});
 
 	it("formats MCP origin, reason, and per-tool details", () => {

@@ -140,6 +140,7 @@ import { normalizeToolEventInput, resolveToolEventInput } from "../extensibility
 import { GoalRuntime } from "../goals/runtime";
 import type { GoalModeState } from "../goals/state";
 import type { GuardianGate } from "../guardian/gate";
+import { getGuardianPosture } from "../guardian/posture";
 import { GUARDIAN_APPEAL_MESSAGE_TYPE, type GuardianDeniedAction } from "../guardian/types";
 import type { HindsightSessionState } from "../hindsight/state";
 import { type LocalProtocolOptions, resolveLocalUrlToPath } from "../internal-urls";
@@ -845,6 +846,29 @@ export class AgentSession {
 		this.settings = config.settings;
 		this.#modelRegistry = config.modelRegistry;
 		this.#guardian = config.guardian;
+		const hasUI = config.hasUI ?? false;
+		for (const note of this.settings.migrationNotes) {
+			if (!this.configWarnings.includes(note)) this.configWarnings.push(note);
+		}
+		// Best-effort startup diagnostics: the posture probe is advisory and MUST
+		// never break session construction (embedders and tests pass partial
+		// model registries without getAvailable()).
+		try {
+			const guardianPosture = getGuardianPosture(this.settings, this.#modelRegistry, hasUI);
+			if (guardianPosture.reviewer !== "off" && !guardianPosture.reviewerModel.available) {
+				this.configWarnings.push(
+					`Guardian reviewer ${guardianPosture.reviewerModel.selector} is unavailable (check provider auth); reviews fail closed. Fix modelRoles.guardian or run /guardian off.`,
+				);
+			}
+			if (!hasUI && guardianPosture.reviewer === "off" && guardianPosture.storedMode === "always-ask") {
+				const warning =
+					"Guardian is off with approval mode always-ask on a headless surface; every write/exec call will fail closed with nobody to answer. Run /guardian on or set tools.approvalMode to write/yolo.";
+				this.configWarnings.push(warning);
+				logger.warn(warning);
+			}
+		} catch (error) {
+			logger.debug("guardian: startup posture probe skipped", { error: String(error) });
+		}
 		const bashHost: BashRunnerHost = {
 			agent: this.agent,
 			sessionManager: this.sessionManager,
