@@ -365,6 +365,13 @@ export class Settings {
 	/** Legacy `lastChangelogVersion` captured from config.yml during migration (now a marker file). */
 	#legacyLastChangelogVersion?: string;
 
+	/**
+	 * Human-readable notes from value migrations applied to loaded config
+	 * layers (e.g. legacy Guardian approval-mode values). Deduplicated;
+	 * surfaced as session config warnings at startup.
+	 */
+	readonly migrationNotes: string[] = [];
+
 	/** Pending save (debounced) */
 	#saveTimer?: NodeJS.Timeout;
 	#savePromise?: Promise<void>;
@@ -1334,6 +1341,56 @@ export class Settings {
 		if ("queueMode" in raw && !("steeringMode" in raw)) {
 			raw.steeringMode = raw.queueMode;
 			delete raw.queueMode;
+		}
+
+		// Guardian axis split: the fork-only `tools.approvalMode` values fold
+		// back into the upstream enum, and reviewer activation moves to
+		// `guardian.reviewer`. "ask" was the fork's rename of upstream
+		// "always-ask"; "approve-for-me" = always-ask shape + Guardian
+		// answering, so it becomes `guardian.reviewer: always`. The old hidden
+		// `guardian.mode` (auto|off) headless policy becomes reviewer
+		// headless|off when no explicit reviewer is configured.
+		{
+			const note = (text: string): void => {
+				if (!this.migrationNotes.includes(text)) this.migrationNotes.push(text);
+			};
+			const toolsObj = isRecord(raw.tools) ? (raw.tools as Record<string, unknown>) : undefined;
+			const guardianObj = isRecord(raw.guardian) ? (raw.guardian as Record<string, unknown>) : undefined;
+			const ensureGuardian = (): Record<string, unknown> => {
+				if (isRecord(raw.guardian)) return raw.guardian as Record<string, unknown>;
+				const created: Record<string, unknown> = {};
+				raw.guardian = created;
+				return created;
+			};
+			const setReviewerIfUnset = (value: string): void => {
+				const target = ensureGuardian();
+				if (target.reviewer === undefined && raw["guardian.reviewer"] === undefined) {
+					target.reviewer = value;
+				}
+			};
+			const migrateMode = (holder: Record<string, unknown>, key: string): void => {
+				const value = holder[key];
+				if (value === "ask") {
+					holder[key] = "always-ask";
+					note('tools.approvalMode "ask" migrated to "always-ask".');
+				} else if (value === "approve-for-me") {
+					holder[key] = "always-ask";
+					setReviewerIfUnset("always");
+					note('tools.approvalMode "approve-for-me" migrated to "always-ask" + guardian.reviewer "always".');
+				}
+			};
+			if (toolsObj) migrateMode(toolsObj, "approvalMode");
+			migrateMode(raw as Record<string, unknown>, "tools.approvalMode");
+			const legacyGuardianMode = guardianObj?.mode ?? raw["guardian.mode"];
+			if (legacyGuardianMode === "off") {
+				setReviewerIfUnset("off");
+				note('guardian.mode "off" migrated to guardian.reviewer "off".');
+			} else if (legacyGuardianMode === "auto") {
+				setReviewerIfUnset("headless");
+				note('guardian.mode "auto" migrated to guardian.reviewer "headless".');
+			}
+			if (guardianObj) delete guardianObj.mode;
+			delete raw["guardian.mode"];
 		}
 
 		// lastChangelogVersion moved out of config.yml into the

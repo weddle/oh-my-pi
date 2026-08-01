@@ -1217,6 +1217,11 @@ export async function runRootCommand(
 		// setup-time checks (e.g. #wrapToolForAcpPermission) also see the yolo intent.
 		settingsInstance.override("tools.approvalMode", "yolo");
 	}
+	if (parsedArgs.guardianReviewer) {
+		// `--guardian` (or legacy `--approval-mode approve-for-me`): session-only
+		// reviewer override on Guardian's own axis.
+		settingsInstance.override("guardian.reviewer", parsedArgs.guardianReviewer);
+	}
 	if (parsedArgs.mode === "rpc" || parsedArgs.mode === "rpc-ui") {
 		applyRpcDefaultSettingOverrides(settingsInstance);
 	} else if (parsedArgs.mode === "acp") {
