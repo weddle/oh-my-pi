@@ -31,13 +31,13 @@ import archivePath from "../native/embedded-addons.darwin-arm64.tar.gz" with { t
 
 export const embeddedAddon = {
 	platformTag: "darwin-arm64",
-	version: "17.2.1",
+	version: "17.2.3",
 	archive: {
 		format: "tar.gz",
 		filename: "embedded-addons.darwin-arm64.tar.gz",
 		filePath: archivePath,
 	},
 	files: [
-		{ variant: "default", filename: "pi_natives.darwin-arm64.node", size: 143921264 },
+		{ variant: "default", filename: "pi_natives.darwin-arm64.node", size: 144136016 },
 	],
 };
