@@ -288,6 +288,11 @@
 - Fixed the browser tool ignoring the url parameter when opening a new tab on an attached browser.
 - Fixed browser automation disrupting attached browsers by adopting the active foreground tab and avoiding raising new tabs during screenshots.
 
+### Added
+<!-- Fork note: Guardian-fork changes are recorded in the repository-root
+     CHANGELOG.md (commit-anchored). This file stays upstream-shaped so
+     rebases merge cleanly; only upstream release notes belong below. -->
+
 ## [17.2.1] - 2026-07-30
 
 ### Added

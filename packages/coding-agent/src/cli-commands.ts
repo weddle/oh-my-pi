@@ -110,6 +110,7 @@ export const commands: CommandEntry[] = [
 		load: () => import("./commands/models").then(m => m.default),
 		help: commandHelp.modelsHelp,
 	},
+	{ name: "licenses", load: () => import("./commands/licenses").then(m => m.default), aliases: ["license"] },
 	{
 		name: "plugin",
 		load: () => import("./commands/plugin").then(m => m.default),
@@ -148,7 +149,10 @@ export const commands: CommandEntry[] = [
 	{
 		name: "update",
 		load: () => import("./commands/update").then(m => m.default),
-		help: commandHelp.updateHelp,
+		help: {
+			...commandHelp.updateHelp,
+			description: "Update plugins; core self-update is disabled in the Guardian fork",
+		},
 	},
 	{
 		name: "usage",

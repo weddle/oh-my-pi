@@ -27,6 +27,7 @@ import {
 	TINY_TITLE_MODEL_OPTIONS,
 	TINY_TITLE_MODEL_VALUES,
 } from "../tiny/models";
+import { APPROVAL_MODE_VALUES, type ApprovalMode } from "../tools/approval";
 import { IMAGE_PROVIDER_CHOICES, type ImageProvider } from "../tools/image-providers";
 import {
 	DEFAULT_TTS_LOCAL_MODEL_KEY,
@@ -163,6 +164,7 @@ export type StatusLineSegmentId =
 	| "pi"
 	| "model"
 	| "mode"
+	| "guardian"
 	| "path"
 	| "git"
 	| "pr"
@@ -382,6 +384,119 @@ export const DEFAULT_BASH_INTERCEPTOR_RULES: BashInterceptorRule[] = [
 			"^\\s*(?:(?:bun|npm|pnpm|yarn)\\s+(?:run\\s+)?\\S+|cargo\\s+watch|watchexec|pytest|vitest|jest|tsc)(?:.|\\n)*(?:--watch|-w)(?:\\s|$)",
 		tool: "hub",
 		message: 'Use the `hub` tool (`op:"start"`) for watch mode so its output, input, and lifecycle stay managed.',
+	},
+];
+
+/**
+ * Guardian reviewer activation — the fork-only axis that decides WHO answers
+ * approval escalations. Orthogonal to `tools.approvalMode` (upstream enum,
+ * which decides the escalation shape when no reviewer is active):
+ * - `always`: Guardian reviews write-/exec-tier calls on every surface. The
+ *   effective escalation shape is forced to `always-ask` while active; the
+ *   stored approval mode is never rewritten (it governs again at `off`).
+ * - `headless`: Guardian reviews only surfaces without a human reader
+ *   (replaces the old hidden `guardian.mode: auto` fallback).
+ * - `off`: no reviewer; `tools.approvalMode` governs alone.
+ * Guardian code MUST NOT write `tools.approvalMode` — the key is shared with
+ * upstream binaries via the same config files, and an unknown value there
+ * fail-closes upstream into prompt-everything.
+ */
+export const GUARDIAN_REVIEWER_VALUES = ["always", "headless", "off"] as const;
+export type GuardianReviewerMode = (typeof GUARDIAN_REVIEWER_VALUES)[number];
+
+export const GUARDIAN_REVIEWER_OPTIONS: ReadonlyArray<SubmenuOption<GuardianReviewerMode>> = [
+	{
+		value: "always",
+		label: "On",
+		description: "Guardian reviews write- and exec-tier calls; reads stay automatic.",
+	},
+	{
+		value: "headless",
+		label: "Headless only",
+		description: "Guardian reviews only unattended surfaces; interactive sessions keep the human prompt.",
+	},
+	{ value: "off", label: "Off", description: "No reviewer; the approval mode governs alone." },
+];
+
+/** Root approval choices shared by `/settings` (upstream enum, upstream semantics). */
+export const ROOT_APPROVAL_MODE_OPTIONS: ReadonlyArray<SubmenuOption<ApprovalMode>> = [
+	{
+		value: "always-ask",
+		label: "Always ask",
+		description: "Allow reads; escalate write- and exec-tier calls (human, or Guardian while the reviewer is on).",
+	},
+	{
+		value: "write",
+		label: "Write",
+		description: "Allow reads and ordinary writes; escalate exec-tier calls.",
+	},
+	{
+		value: "yolo",
+		label: "Yolo",
+		description: "Allow read-, write-, and exec-tier calls without ordinary approval.",
+	},
+];
+
+/**
+ * Guardian approval delegation for subagents (`task/executor.ts`'s
+ * `createSubagentSettings`). Children are spawned headlessly from a settings
+ * snapshot, so the root resolves this to a concrete mode at spawn time.
+ * `auto` follows the root reviewer: a root with an active `guardian.reviewer`
+ * guards its children too, because an unattended child inherits the parent's
+ * intent without inheriting a human reader. `off` preserves legacy yolo
+ * behavior; `write` and `ask` select which child tiers Guardian reviews.
+ */
+export const GUARDIAN_SUBAGENTS_VALUES = ["auto", "off", "write", "ask"] as const;
+export type GuardianSubagentsMode = (typeof GUARDIAN_SUBAGENTS_VALUES)[number];
+
+/** `guardian.subagents` after `auto` is resolved against the root reviewer state. */
+export type ResolvedGuardianSubagentsMode = Exclude<GuardianSubagentsMode, "auto">;
+
+/**
+ * Resolve `guardian.subagents` for children spawned by a root whose reviewer
+ * state is `reviewerActive` (`guardian.reviewer !== "off"` — a `headless`
+ * root guards children too, since children are always unattended). `auto`
+ * maps to `ask` when the reviewer is active and to `off` otherwise, so
+ * turning Guardian on at the root does not leave subagents silently
+ * unreviewed. Explicit values always win.
+ *
+ * `ask` rather than `write` deliberately mirrors the root: an active reviewer
+ * routes both write- and exec-tier escalations to Guardian, and a child is
+ * *less* supervised than its parent, not more — no human reads its output as it
+ * runs. It also closes a concrete hole: `xd://` devices are invoked through the
+ * `write` tool, so write-tier auto-approval would let a child reach
+ * `xd://github` (`pr_push`) or `xd://browser` (arbitrary Node) unreviewed.
+ *
+ * Callers MUST stamp the result into the child snapshot (as the child's own
+ * `guardian.reviewer` + `tools.approvalMode`) rather than passing `auto`
+ * down, so grandchild resolution never re-derives from an unset root.
+ */
+export function resolveGuardianSubagentsMode(
+	mode: GuardianSubagentsMode,
+	reviewerActive: boolean,
+): ResolvedGuardianSubagentsMode {
+	if (mode !== "auto") return mode;
+	return reviewerActive ? "ask" : "off";
+}
+
+export const GUARDIAN_SUBAGENTS_OPTIONS: ReadonlyArray<SubmenuOption<GuardianSubagentsMode>> = [
+	{
+		value: "auto",
+		label: "Auto (recommended)",
+		description:
+			"Follow the root: an active Guardian reviewer guards subagents at Ask; reviewer off leaves them at yolo.",
+	},
+	{ value: "off", label: "Off", description: "Subagents run unattended at yolo, same as no-guardian users today." },
+	{
+		value: "write",
+		label: "Write",
+		description:
+			"Guardian reviews exec-tier child calls such as bash, eval, browser, and task while ordinary writes stay fast.",
+	},
+	{
+		value: "ask",
+		label: "Ask",
+		description: "Guardian reviews write- and exec-tier child calls; read-tier calls remain automatic.",
 	},
 ];
 
@@ -1813,12 +1928,12 @@ export const SETTINGS_SCHEMA = {
 
 	"startup.checkUpdate": {
 		type: "boolean",
-		default: true,
+		default: false,
 		ui: {
 			tab: "interaction",
 			group: "Startup & Updates",
-			label: "Check for Updates",
-			description: "Check for omp updates on startup",
+			label: "Check Upstream Releases",
+			description: "Check for upstream omp releases; Guardian core updates remain source-managed",
 		},
 	},
 
@@ -3668,39 +3783,59 @@ export const SETTINGS_SCHEMA = {
 		},
 	},
 
-	// Default tool approval mode (interaction tab, but governs the tool wrapper).
-	//   "always-ask" — auto-approves read-tier tools only; prompts for write/exec.
-	//   "write"      — auto-approves read and write-tier tools; prompts for exec.
-	//   "yolo"       — auto-approves every tier.
+	// Upstream-identical root approval axis: which tool tiers escalate. WHO
+	// answers an escalation is the orthogonal `guardian.reviewer` axis below;
+	// while that reviewer is active the effective shape is forced to
+	// `always-ask` without rewriting this stored value. Read-tier calls are
+	// automatic in every mode.
 	"tools.approvalMode": {
 		type: "enum",
-		values: ["always-ask", "write", "yolo"] as const,
+		values: APPROVAL_MODE_VALUES,
 		default: "yolo",
 		ui: {
 			tab: "interaction",
 			group: "Approvals",
-			label: "Tool Approval",
+			label: "Approval mode",
 			description:
-				"Default approval behavior for tool calls. 'Always ask' auto-approves read-only tools only. 'Write' auto-approves read and workspace-write tools. 'Yolo' auto-approves all tiers; user policy may still prompt or block.",
-			options: [
-				{
-					value: "always-ask",
-					label: "Always ask",
-					description: "Auto-approve read-only tools; require confirmation for write and exec tools.",
-				},
-				{
-					value: "write",
-					label: "Write",
-					description:
-						"Auto-approve read-only and write tools; require confirmation for exec tools such as bash, eval, browser, and task.",
-				},
-				{
-					value: "yolo",
-					label: "Yolo",
-					description:
-						"Auto-approve read, write, and exec tools. User policy can still require confirmation or block calls.",
-				},
-			],
+				"Choose which tool tiers escalate for approval. While the Guardian reviewer is on, escalation is forced to Always ask and routed to Guardian; this stored mode governs again when the reviewer is off.",
+			options: ROOT_APPROVAL_MODE_OPTIONS,
+		},
+	},
+
+	// The Guardian axis: who answers approval escalations. Fork-only key —
+	// upstream binaries ignore the whole `guardian.*` namespace, which is what
+	// keeps one shared config valid for both. Default `always`: a Guardian
+	// build guards out of the box with an empty config.
+	"guardian.reviewer": {
+		type: "enum",
+		values: GUARDIAN_REVIEWER_VALUES,
+		default: "always",
+		ui: {
+			tab: "interaction",
+			group: "Approvals",
+			label: "Guardian reviewer",
+			description:
+				"Whether Guardian answers approval escalations. On reviews write- and exec-tier calls on every surface (reads stay automatic). Headless only reviews unattended surfaces and leaves interactive prompts to the human. Off disables the reviewer; the approval mode governs alone.",
+			options: GUARDIAN_REVIEWER_OPTIONS,
+		},
+	},
+
+	// Guardian approval delegation for subagents (interaction tab; consumed by
+	// `createSubagentSettings`, `task/executor.ts`). Children inherit a
+	// spawn-time settings snapshot, so the root resolves `auto` to a concrete
+	// mode before stamping it. Session-scoped changes go through
+	// `/guardian subagents`; they apply only to children spawned after the switch.
+	"guardian.subagents": {
+		type: "enum",
+		values: GUARDIAN_SUBAGENTS_VALUES,
+		default: "auto",
+		ui: {
+			tab: "interaction",
+			group: "Approvals",
+			label: "Guardian on subagents",
+			description:
+				"Whether spawned subagents run under a Guardian reviewer instead of yolo. Auto (recommended) follows the root: an active Guardian reviewer guards children at Ask; reviewer off leaves them at yolo. Off always preserves unattended yolo children. Write reviews exec-tier calls while ordinary writes stay fast. Ask reviews write- and exec-tier calls. Session switches apply only to subsequently spawned children.",
+			options: GUARDIAN_SUBAGENTS_OPTIONS,
 		},
 	},
 

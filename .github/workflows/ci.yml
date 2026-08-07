@@ -772,6 +772,9 @@ jobs:
                  packages/coding-agent/binaries/omp-*
                  packages/browser-relay/dist/omp-browser-relay-extension.zip
                  SHA256SUMS.txt
+                 packages/coding-agent/LICENSE-APACHE
+                 packages/coding-agent/LICENSE-MIT
+                 packages/coding-agent/NOTICE
               body_path: release-notes.md
               generate_release_notes: true
 

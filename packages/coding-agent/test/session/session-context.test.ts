@@ -2,6 +2,11 @@ import { describe, expect, it } from "bun:test";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
 import * as snapcompact from "@oh-my-pi/snapcompact";
+import {
+	GUARDIAN_APPEAL_MESSAGE_TYPE,
+	GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE,
+	GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE,
+} from "../../src/guardian/types";
 import { type CompactionSummaryMessage, INTERRUPTED_THINKING_MESSAGE_TYPE } from "../../src/session/messages";
 import { buildSessionContext, type StrippedToolCallsMarker } from "../../src/session/session-context";
 import type { SessionEntry } from "../../src/session/session-entries";
@@ -380,5 +385,101 @@ describe("buildSessionContext failed replay tails", () => {
 		);
 
 		expect(context.messages.map(message => message.role)).toEqual(["user", "assistant", "toolResult"]);
+	});
+});
+
+function customMessageEntry(id: string, parentId: string | null, customType: string, content: string): SessionEntry {
+	return {
+		type: "custom_message",
+		id,
+		parentId,
+		timestamp,
+		customType,
+		content,
+		display: true,
+		attribution: "agent",
+	};
+}
+
+/** A guardian run: an approval card, a degradation notice, and a human appeal. */
+const guardianEntries = [
+	userEntry("u1", null, "delete the stale branch", 1),
+	customMessageEntry(
+		"card",
+		"u1",
+		GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE,
+		"✔ Auto-reviewer approved omp to run bash(git branch -D stale) this time (risk: low, user authorization: high)",
+	),
+	customMessageEntry(
+		"degraded",
+		"card",
+		GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE,
+		"⚠ Auto-reviewer model openai-codex/codex-auto-review is unavailable",
+	),
+	customMessageEntry(
+		"appeal",
+		"degraded",
+		GUARDIAN_APPEAL_MESSAGE_TYPE,
+		"The human reviewed auto-reviewer denial r-1 of bash(rm -rf build)",
+	),
+] satisfies SessionEntry[];
+
+function customTypes(entries: SessionEntry[], options?: { transcript: boolean }): string[] {
+	return buildSessionContext(entries, undefined, undefined, options)
+		.messages.filter(message => message.role === "custom")
+		.map(message => message.customType);
+}
+
+describe("buildSessionContext guardian display-only cards", () => {
+	it("keeps the approval card and degradation notice out of the provider context", () => {
+		expect(customTypes(guardianEntries)).toEqual([GUARDIAN_APPEAL_MESSAGE_TYPE]);
+	});
+
+	it("renders both cards in a transcript rebuild", () => {
+		expect(customTypes(guardianEntries, { transcript: true })).toEqual([
+			GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE,
+			GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE,
+			GUARDIAN_APPEAL_MESSAGE_TYPE,
+		]);
+	});
+
+	it("holds the same split after a resume reloads the entries from disk", () => {
+		// Resume rebuilds both views from re-parsed JSONL, not from live objects:
+		// a card that leaked into context only on reload would still be a leak.
+		const reloaded = JSON.parse(JSON.stringify(guardianEntries)) as SessionEntry[];
+
+		expect(customTypes(reloaded)).toEqual([GUARDIAN_APPEAL_MESSAGE_TYPE]);
+		expect(customTypes(reloaded, { transcript: true })).toEqual([
+			GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE,
+			GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE,
+			GUARDIAN_APPEAL_MESSAGE_TYPE,
+		]);
+	});
+
+	it("excludes the cards from a compacted provider context and keeps the appeal", () => {
+		const compacted = [
+			...guardianEntries,
+			{
+				type: "compaction",
+				id: "c1",
+				parentId: "appeal",
+				timestamp,
+				summary: "summary",
+				firstKeptEntryId: "card",
+				tokensBefore: 10,
+			},
+			userEntry("u2", "c1", "continue", 2),
+		] satisfies SessionEntry[];
+
+		expect(customTypes(compacted)).toEqual([GUARDIAN_APPEAL_MESSAGE_TYPE]);
+	});
+
+	it("leaves every other custom message type in the provider context", () => {
+		const entries = [
+			userEntry("u1", null, "hi", 1),
+			customMessageEntry("advisor", "u1", "advisor", "a concern the model must read"),
+		] satisfies SessionEntry[];
+
+		expect(customTypes(entries)).toEqual(["advisor"]);
 	});
 });

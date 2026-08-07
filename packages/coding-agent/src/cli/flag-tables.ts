@@ -31,7 +31,18 @@
  */
 
 import { isServiceTierOpenAISettingValue, SERVICE_TIER_OPENAI_VALUES } from "../config/service-tier";
+import type { GuardianReviewerMode } from "../config/settings-schema";
 import type { ConfiguredThinkingLevel } from "../thinking";
+import type { ApprovalMode } from "../tools/approval";
+
+// Literal copies of APPROVAL_MODE_VALUES / GUARDIAN_REVIEWER_VALUES: the CLI
+// entry graph must stay lean (see cli-computer-lazy / profile-cli tests), and
+// value-importing tools/approval or config/settings-schema drags the settings
+// schema into every `omp --help`. The type-only imports keep these honest —
+// a drifted literal fails the annotated assignments at compile time.
+const CLI_APPROVAL_MODE_VALUES: readonly ApprovalMode[] = ["always-ask", "write", "yolo"];
+const CLI_GUARDIAN_REVIEWER_VALUES: readonly GuardianReviewerMode[] = ["always", "headless", "off"];
+
 import type { Args } from "./args";
 import { CliUsageError } from "./usage-error";
 
@@ -232,12 +243,27 @@ export const STRING_SETTERS: Record<string, StringSetter> = {
 		result.skills = value.split(",").map(s => s.trim());
 	},
 	"--approval-mode": (result, value, deps) => {
-		if (value === "always-ask" || value === "write" || value === "yolo") {
-			result.approvalMode = value;
+		// Legacy fork values are accepted at the CLI and mapped onto the axis
+		// split: "ask" was the fork rename of "always-ask"; "approve-for-me"
+		// is always-ask shape plus the Guardian reviewer.
+		const mapped = value === "ask" ? "always-ask" : value === "approve-for-me" ? "always-ask" : value;
+		if ((CLI_APPROVAL_MODE_VALUES as readonly string[]).includes(mapped)) {
+			result.approvalMode = mapped as ApprovalMode;
+			if (value === "approve-for-me") result.guardianReviewer = "always";
 		} else {
 			deps.logger.warn("Invalid value passed to --approval-mode", {
 				value,
-				validValues: ["always-ask", "write", "yolo"],
+				validValues: CLI_APPROVAL_MODE_VALUES,
+			});
+		}
+	},
+	"--guardian": (result, value, deps) => {
+		if ((CLI_GUARDIAN_REVIEWER_VALUES as readonly string[]).includes(value)) {
+			result.guardianReviewer = value as GuardianReviewerMode;
+		} else {
+			deps.logger.warn("Invalid value passed to --guardian", {
+				value,
+				validValues: CLI_GUARDIAN_REVIEWER_VALUES,
 			});
 		}
 	},

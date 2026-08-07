@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
+import { GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE, GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE } from "../../src/guardian/types";
 import {
 	type CustomMessage,
 	convertToLlm,
@@ -75,6 +76,15 @@ describe("convertToLlm", () => {
 
 		expect(autoSkill?.role).toBe("developer");
 		expect(otherCustom?.role).toBe("developer");
+	});
+
+	it("excludes Guardian display furniture from every LLM conversion path", () => {
+		const converted = convertToLlm([
+			customMessage(GUARDIAN_AUTO_APPROVAL_MESSAGE_TYPE, "agent"),
+			customMessage(GUARDIAN_MODEL_DEGRADED_MESSAGE_TYPE, "agent"),
+		]);
+
+		expect(converted).toEqual([]);
 	});
 
 	it("strips the demoted trailing thinking run from the assistant LLM view when its continuity message follows", () => {

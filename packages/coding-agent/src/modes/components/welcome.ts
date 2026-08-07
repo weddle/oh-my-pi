@@ -7,9 +7,11 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@oh-my-pi/pi-tui";
-import { APP_NAME } from "@oh-my-pi/pi-utils";
 import { theme } from "../../modes/theme/theme";
 import tipsText from "./tips.txt" with { type: "text" };
+
+/** Visible product identity: this build is the Guardian fork, not upstream omp. */
+export const WELCOME_BRAND = "gomp — guardian of my pi";
 
 /** Tips embedded at build time, one per line; blanks dropped. */
 const TIPS: readonly string[] = tipsText
@@ -136,6 +138,55 @@ export interface LspServerInfo {
 }
 
 /**
+ * Guardian posture details rendered at startup. The interactive mode derives
+ * this from `getGuardianPosture`; keeping the component input plain avoids
+ * duplicating that policy in the UI.
+ */
+export interface GuardianStartupInfo {
+	reviewer: "always" | "headless" | "off";
+	activeForSurface: boolean;
+	storedMode: "always-ask" | "write" | "yolo";
+	effectiveMode: "always-ask" | "write" | "yolo";
+	subagentsResolved: "off" | "write" | "ask";
+	reviewerModel: {
+		selector: string;
+		available: boolean;
+	};
+}
+
+/**
+ * Plain Guardian startup text fitted to `maxWidth`: candidates are tried
+ * longest-first so the line compacts instead of inflating the column it
+ * lives in. The on-state candidates all share the "⛨ Guardian on" prefix so
+ * the caller's coloring split stays valid.
+ */
+function guardianStartupText(info: GuardianStartupInfo, maxWidth = Number.POSITIVE_INFINITY): string {
+	let candidates: string[];
+	if (info.reviewer === "headless") {
+		candidates = ["⛨ Guardian headless — reviews unattended surfaces", "⛨ Guardian headless"];
+	} else if (info.reviewer === "off") {
+		candidates = [
+			`⛨ Guardian off — approval mode ${info.storedMode} governs`,
+			`⛨ Guardian off — ${info.storedMode} governs`,
+			"⛨ Guardian off",
+		];
+	} else {
+		const suffix = info.reviewerModel.available ? " ✓" : "";
+		const selector = info.reviewerModel.selector;
+		const separator = selector.lastIndexOf("/");
+		const shortSelector = separator >= 0 ? selector.slice(separator + 1) : selector;
+		candidates = [
+			`⛨ Guardian on — write/exec reviewed · subagents ${info.subagentsResolved} · ${selector}${suffix}`,
+			`⛨ Guardian on — write/exec reviewed · subagents ${info.subagentsResolved} · ${shortSelector}${suffix}`,
+			`⛨ Guardian on · subagents ${info.subagentsResolved} · ${shortSelector}${suffix}`,
+			`⛨ Guardian on · ${shortSelector}${suffix}`,
+			`⛨ Guardian on${suffix}`,
+		];
+	}
+	return candidates.find(candidate => visibleWidth(candidate) <= maxWidth) ?? candidates[candidates.length - 1];
+}
+
+/**
  * Premium welcome screen with block-based OMP logo and two-column layout.
  */
 export class WelcomeComponent implements Component {
@@ -154,6 +205,7 @@ export class WelcomeComponent implements Component {
 		private providerName: string,
 		private recentSessions: RecentSession[] = [],
 		private lspServers: LspServerInfo[] = [],
+		private guardianInfo?: GuardianStartupInfo,
 	) {}
 	get tip(): string | undefined {
 		if (this.#selectedTip === undefined) {
@@ -242,6 +294,9 @@ export class WelcomeComponent implements Component {
 		const preferredLeftCol = 26;
 		const minLeftCol = 12; // logo width
 		const minRightCol = 20;
+		// The guardian line compacts to whatever column it lands in (see
+		// guardianStartupText) — it must never widen the left column, or a long
+		// reviewer selector would suppress the right column entirely.
 		const leftMinContentWidth = Math.max(
 			minLeftCol,
 			visibleWidth("Welcome back!"),
@@ -258,6 +313,16 @@ export class WelcomeComponent implements Component {
 		const leftCol = showRightColumn ? dualLeftCol : boxWidth - 2;
 		const rightCol = showRightColumn ? dualRightCol : 0;
 
+		const guardianText = this.guardianInfo ? guardianStartupText(this.guardianInfo, leftCol) : undefined;
+		const guardianLine =
+			guardianText === undefined
+				? undefined
+				: this.guardianInfo?.reviewer === "off"
+					? theme.fg("dim", guardianText)
+					: this.guardianInfo?.reviewer === "headless"
+						? theme.fg("muted", guardianText)
+						: `${theme.fg(this.guardianInfo?.reviewerModel.available ? "success" : "warning", "⛨ Guardian on")}${theme.fg("muted", guardianText.slice("⛨ Guardian on".length))}`;
+
 		// Logo: pick a frame from the intro animation if active, else the resting frame.
 		const logoColored = this.#currentLogoFrame();
 
@@ -270,6 +335,7 @@ export class WelcomeComponent implements Component {
 			"",
 			this.#centerText(theme.fg("muted", this.modelName), leftCol),
 			this.#centerText(theme.fg("borderMuted", this.providerName), leftCol),
+			...(guardianLine ? [this.#centerText(guardianLine, leftCol)] : []),
 		];
 
 		// Right column separator
@@ -353,7 +419,7 @@ export class WelcomeComponent implements Component {
 		const lines: string[] = [];
 
 		// Top border with embedded title
-		const title = ` ${APP_NAME} v${this.version} `;
+		const title = ` ${WELCOME_BRAND} v${this.version} `;
 		const titlePrefixRaw = hChar.repeat(3);
 		const titleStyled = theme.fg("dim", titlePrefixRaw) + theme.fg("muted", title);
 		const titleVisLen = visibleWidth(titlePrefixRaw) + visibleWidth(title);

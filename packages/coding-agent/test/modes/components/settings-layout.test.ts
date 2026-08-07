@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import {
+	GUARDIAN_REVIEWER_OPTIONS,
+	GUARDIAN_REVIEWER_VALUES,
+	ROOT_APPROVAL_MODE_OPTIONS,
+	resolveGuardianSubagentsMode,
 	SETTING_TABS,
 	SETTINGS_SCHEMA,
 	type SettingPath,
@@ -149,5 +153,105 @@ describe("settings layout", () => {
 			label: "Ask",
 			group: "Available Tools",
 		});
+	});
+
+	it("exposes three upstream root approval choices and hides the removed Guardian fallback", () => {
+		const def = getSettingsForTab("interaction").find(def => def.path === "tools.approvalMode");
+
+		expect(def?.type).toBe("submenu");
+		if (def?.type !== "submenu") throw new Error("tools.approvalMode should render as a submenu");
+		expect(def.group).toBe("Approvals");
+		expect(def.label).toBe("Approval mode");
+		expect(SETTINGS_SCHEMA["tools.approvalMode"].default).toBe("yolo");
+		expect(SETTINGS_SCHEMA["tools.approvalMode"].values).toEqual(["always-ask", "write", "yolo"]);
+		expect(ROOT_APPROVAL_MODE_OPTIONS).toEqual([
+			{
+				value: "always-ask",
+				label: "Always ask",
+				description:
+					"Allow reads; escalate write- and exec-tier calls (human, or Guardian while the reviewer is on).",
+			},
+			{
+				value: "write",
+				label: "Write",
+				description: "Allow reads and ordinary writes; escalate exec-tier calls.",
+			},
+			{
+				value: "yolo",
+				label: "Yolo",
+				description: "Allow read-, write-, and exec-tier calls without ordinary approval.",
+			},
+		]);
+		expect(def.options).toEqual(ROOT_APPROVAL_MODE_OPTIONS);
+		expect("guardian.mode" in SETTINGS_SCHEMA).toBe(false);
+	});
+
+	it("exposes guardian.reviewer as an Approvals submenu defaulting to always", () => {
+		const def = getSettingsForTab("interaction").find(def => def.path === "guardian.reviewer");
+
+		expect(def?.type).toBe("submenu");
+		if (def?.type !== "submenu") throw new Error("guardian.reviewer should render as a submenu");
+		expect(def).toMatchObject({ group: "Approvals", label: "Guardian reviewer" });
+		expect(SETTINGS_SCHEMA["guardian.reviewer"].default).toBe("always");
+		expect(SETTINGS_SCHEMA["guardian.reviewer"].values).toEqual(GUARDIAN_REVIEWER_VALUES);
+		expect(GUARDIAN_REVIEWER_OPTIONS).toEqual([
+			{
+				value: "always",
+				label: "On",
+				description: "Guardian reviews write- and exec-tier calls; reads stay automatic.",
+			},
+			{
+				value: "headless",
+				label: "Headless only",
+				description: "Guardian reviews only unattended surfaces; interactive sessions keep the human prompt.",
+			},
+			{ value: "off", label: "Off", description: "No reviewer; the approval mode governs alone." },
+		]);
+		expect(def.options).toEqual(GUARDIAN_REVIEWER_OPTIONS);
+	});
+
+	it("exposes guardian.subagents as an Approvals submenu defaulting to auto", () => {
+		const def = getSettingsForTab("interaction").find(def => def.path === "guardian.subagents");
+
+		expect(def?.type).toBe("submenu");
+		if (def?.type !== "submenu") throw new Error("guardian.subagents should render as a submenu");
+		expect(def.group).toBe("Approvals");
+		expect(def.label).toBe("Guardian on subagents");
+		expect(SETTINGS_SCHEMA["guardian.subagents"].default).toBe("auto");
+		expect(SETTINGS_SCHEMA["guardian.subagents"].values).toEqual(["auto", "off", "write", "ask"]);
+		expect(def.options).toEqual([
+			{
+				value: "auto",
+				label: "Auto (recommended)",
+				description:
+					"Follow the root: an active Guardian reviewer guards subagents at Ask; reviewer off leaves them at yolo.",
+			},
+			{
+				value: "off",
+				label: "Off",
+				description: "Subagents run unattended at yolo, same as no-guardian users today.",
+			},
+			{
+				value: "write",
+				label: "Write",
+				description:
+					"Guardian reviews exec-tier child calls such as bash, eval, browser, and task while ordinary writes stay fast.",
+			},
+			{
+				value: "ask",
+				label: "Ask",
+				description: "Guardian reviews write- and exec-tier child calls; read-tier calls remain automatic.",
+			},
+		]);
+	});
+
+	it("resolves guardian.subagents auto from reviewer activity", () => {
+		expect(resolveGuardianSubagentsMode("auto", true)).toBe("ask");
+		expect(resolveGuardianSubagentsMode("auto", false)).toBe("off");
+
+		// Explicit values are never overridden by reviewer activity.
+		expect(resolveGuardianSubagentsMode("off", true)).toBe("off");
+		expect(resolveGuardianSubagentsMode("ask", false)).toBe("ask");
+		expect(resolveGuardianSubagentsMode("write", false)).toBe("write");
 	});
 });

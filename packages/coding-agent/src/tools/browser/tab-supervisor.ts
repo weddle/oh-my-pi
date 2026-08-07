@@ -1,6 +1,5 @@
 import { getPuppeteerDir, logger, postmortem, Snowflake, withTimeout, workerHostEntry } from "@oh-my-pi/pi-utils";
 import type { Page, Target } from "puppeteer-core";
-import { callSessionTool } from "../../eval/js/tool-bridge";
 import { webpExclusionForModel } from "../../utils/image-loading";
 import type { ToolSession } from "../index";
 import { expandPath } from "../path-utils";
@@ -753,7 +752,7 @@ function handleTabMessage(tab: WorkerTabSession, msg: WorkerOutbound): void {
 	if (msg.type === "log") logWorkerMessage(msg);
 }
 
-async function dispatchToolCall(
+export async function dispatchToolCall(
 	tab: WorkerTabSession,
 	msg: Extract<WorkerOutbound, { type: "tool-call" }>,
 ): Promise<void> {
@@ -769,27 +768,23 @@ async function dispatchToolCall(
 		});
 		return;
 	}
-	const ctrl = new AbortController();
-	pending.toolCalls.set(msg.id, ctrl);
-	const onParentAbort = (): void => ctrl.abort(pending.signal?.reason);
-	if (pending.signal?.aborted) onParentAbort();
-	else pending.signal?.addEventListener("abort", onParentAbort, { once: true });
-	try {
-		const value = await callSessionTool(msg.name, msg.args, {
-			session: pending.session,
-			signal: ctrl.signal,
-			emitStatus: () => {
-				// Status events from tool calls aren't piped back to user code yet; the worker
-				// already pushes its own helper status via the display channel.
+	// Browser worker code has only a ToolSession, never the AgentToolContext
+	// that anchors nested approval authority. Do not manufacture that authority
+	// from the session: fail the bridge closed instead.
+	safeSend(tab, {
+		type: "tool-reply",
+		id: msg.id,
+		reply: {
+			ok: false,
+			error: {
+				name: "ToolError",
+				message:
+					"Nested session tool calls from browser code are blocked: no trusted parent tool context is available.",
+				isToolError: true,
+				isAbort: false,
 			},
-		});
-		safeSend(tab, { type: "tool-reply", id: msg.id, reply: { ok: true, value } });
-	} catch (error) {
-		safeSend(tab, { type: "tool-reply", id: msg.id, reply: { ok: false, error: toErrorPayload(error) } });
-	} finally {
-		pending.toolCalls.delete(msg.id);
-		pending.signal?.removeEventListener("abort", onParentAbort);
-	}
+		},
+	});
 }
 
 function safeSend(tab: WorkerTabSession, msg: WorkerInbound): void {
@@ -799,19 +794,6 @@ function safeSend(tab: WorkerTabSession, msg: WorkerInbound): void {
 	} catch (err) {
 		logger.debug("tab worker send failed", { error: err instanceof Error ? err.message : String(err) });
 	}
-}
-
-function toErrorPayload(error: unknown): RunErrorPayload {
-	if (error instanceof Error) {
-		return {
-			name: error.name,
-			message: error.message,
-			stack: error.stack,
-			isAbort: error.name === "AbortError" || error.name === "ToolAbortError",
-			isToolError: error instanceof ToolError || error.name === "ToolError",
-		};
-	}
-	return { name: "Error", message: String(error), isAbort: false, isToolError: false };
 }
 
 async function recycleTimedOutWorkerTab(tab: WorkerTabSession, timeoutMs: number): Promise<void> {

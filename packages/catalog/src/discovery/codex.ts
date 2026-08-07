@@ -34,10 +34,20 @@ const codexModelEntrySchema = type({
 	"supported_reasoning_levels?": "unknown",
 	"input_modalities?": "unknown",
 	"visibility?": "unknown",
+	"supported_in_api?": "unknown",
 	"priority?": "unknown",
 	"prefer_websockets?": "unknown",
 	"use_responses_lite?": "unknown",
 });
+
+/**
+ * Codex hides `codex-auto-review` from discovery (`visibility: "hide"`) even
+ * though it is API-supported — the guardian's default reviewer model. This is
+ * a listing-hint exception, not an access-control bypass: any other hidden
+ * entry, and this entry when `supported_in_api` is not `true`, stays pruned.
+ * Named allowlist, not a substring rule (implementation-plan.md:209-210).
+ */
+const HIDDEN_MODEL_LISTING_ALLOWLIST = new Set(["codex-auto-review"]);
 
 const codexModelsResponseSchema = type({
 	"models?": "unknown[]",
@@ -218,7 +228,10 @@ function normalizeCodexModelEntry(entry: unknown, baseUrl: string): NormalizedCo
 	}
 
 	const visibility = toNonEmptyString(payload.visibility)?.toLowerCase();
-	if (visibility === "hide" || visibility === "hidden") {
+	const isHidden = visibility === "hide" || visibility === "hidden";
+	const supportedInApi = toBoolean(payload.supported_in_api) === true;
+	const isListingAllowlisted = HIDDEN_MODEL_LISTING_ALLOWLIST.has(slug) && supportedInApi;
+	if (isHidden && !isListingAllowlisted) {
 		return null;
 	}
 

@@ -1,5 +1,5 @@
 import { padding, truncateToWidth, visibleWidth } from "@oh-my-pi/pi-tui";
-import { gradientEscape, gradientLogo, PI_LOGO, type ShineConfig } from "../../components/welcome";
+import { gradientEscape, gradientLogo, PI_LOGO, type ShineConfig, WELCOME_BRAND } from "../../components/welcome";
 import { theme } from "../../theme/theme";
 
 export const SETUP_SPLASH_MS = 2600;
@@ -143,7 +143,8 @@ export function renderSetupSplash(width: number, height: number, elapsedMs: numb
 
 	const hx = Math.floor((w - LOGO_WIDTH) / 2);
 	const hy = Math.max(2, Math.floor(h * 0.16));
-	const waterTop = hy + LOGO_HEIGHT;
+	const brandRow = hy + LOGO_HEIGHT;
+	const waterTop = brandRow + 2;
 	const waterHeight = Math.max(1, h - waterTop);
 
 	// 1. rippling water surface (shares the screen-wide gradient with the mark)
@@ -175,7 +176,12 @@ export function renderSetupSplash(width: number, height: number, elapsedMs: numb
 			col++;
 		}
 	});
-	// 4. skip hint on a cleared strip at the bottom so it stays legible over the water
+	// 4. fork identity — the π mark belongs to the Guardian fork, not upstream omp
+	const brandStart = Math.floor((w - WELCOME_BRAND.length) / 2);
+	for (let x = brandStart - 1; x <= brandStart + WELCOME_BRAND.length; x++) put(x, brandRow, " ");
+	let brandCol = brandStart;
+	for (const ch of WELCOME_BRAND) put(brandCol++, brandRow, theme.bold(theme.fg("muted", ch)));
+	// 5. skip hint on a cleared strip at the bottom so it stays legible over the water
 	const hintWidth = visibleWidth(SKIP_HINT);
 	const hintStart = Math.floor((w - hintWidth) / 2);
 	const hintRow = h - 1;
@@ -189,7 +195,7 @@ export function renderSetupSplash(width: number, height: number, elapsedMs: numb
 /** Centered fallback for windows too small to hold the full scene. */
 function renderCompactSplash(width: number, height: number, phase: number, shine: ShineConfig): string[] {
 	const art = height >= 14 ? LARGE_LOGO : PI_LOGO;
-	const content = [...gradientLogo(art, phase, shine), "", theme.bold("O h   M y   P i")];
+	const content = [...gradientLogo(art, phase, shine), "", theme.bold(WELCOME_BRAND)];
 	const start = Math.max(0, Math.floor((height - content.length) / 2));
 	const lines: string[] = [];
 	for (let y = 0; y < height; y++) {

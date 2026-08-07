@@ -17,6 +17,12 @@ import { applyProviderGlobalsFromSettings } from "../config/provider-globals";
 import type { SettingPath, SettingValue } from "../config/settings";
 import { settings } from "../config/settings";
 import {
+	GUARDIAN_REVIEWER_OPTIONS,
+	GUARDIAN_SUBAGENTS_OPTIONS,
+	type GuardianReviewerMode,
+	type GuardianSubagentsMode,
+} from "../config/settings-schema";
+import {
 	clearPluginRootsAndCaches,
 	resolveActiveProjectRegistryPath,
 	resolveOrDefaultProjectRegistryPath,
@@ -31,6 +37,7 @@ import {
 	getPluginsCacheDir,
 	MarketplaceManager,
 } from "../extensibility/plugins/marketplace";
+import { getGuardianPosture } from "../guardian/posture";
 import { readMCPConfigFile } from "../mcp/config-writer";
 import { memoryStatsUnavailableMessage, resolveMemoryBackend } from "../memory-backend";
 import { runPauseScreen } from "../modes/components/pause-screen";
@@ -44,6 +51,7 @@ import type { SessionOAuthAccountList } from "../session/agent-session-types";
 import { COMPACT_MODES, parseCompactArgs } from "../session/compact-modes";
 import { resolveResumableSession } from "../session/session-listing";
 import { formatShakeSummary, type ShakeMode } from "../session/shake-types";
+import type { ApprovalMode } from "../tools/approval";
 import type { ComputerTool } from "../tools/computer";
 import { computerExposureMode } from "../tools/computer/exposure";
 import { expandTilde, resolveToCwd } from "../tools/path-utils";
@@ -59,6 +67,19 @@ import type { InspectImageMode } from "../utils/inspect-image-mode";
 import { CollabQrCodeComponent } from "./helpers/collab-qrcode";
 import { buildContextReportText } from "./helpers/context-report";
 import { formatDuration } from "./helpers/format";
+import {
+	formatGuardianDenialList,
+	formatGuardianOffStatus,
+	formatGuardianReviewerLine,
+	formatGuardianReviewerModelSet,
+	formatGuardianShadowedModeNotice,
+	formatGuardianStatus,
+	formatGuardianSubagentsLine,
+	formatRootApprovalModeStatus,
+	isGuardianSubagentsMode,
+	reportGuardianDenialSelection,
+	resolveRootApprovalModeAlias,
+} from "./helpers/guardian";
 import { createMarketplaceManager } from "./helpers/marketplace-manager";
 import { handleMcpAcp } from "./helpers/mcp";
 import { commandConsumed, errorMessage, parseSlashCommand, parseSubcommand, usage } from "./helpers/parse";
@@ -156,6 +177,88 @@ async function applyComputerUseToggle(session: AgentSession, enable: boolean): P
 	return enable
 		? `Computer use enabled for this session. ${await formatComputerUseStatus(session)}`
 		: "Computer use disabled for this session.";
+}
+
+/**
+ * Apply a session-scoped root approval switch. The runtime-override layer
+ * changes the active session immediately; `/settings` alone owns persistence.
+ */
+function applyRootApprovalMode(session: AgentSession, mode: ApprovalMode): void {
+	session.settings.override("tools.approvalMode", mode);
+}
+
+/** Guardian actions only touch Guardian's axis, never the shared approval-mode axis. */
+function applyGuardianReviewerMode(session: AgentSession, mode: GuardianReviewerMode): void {
+	session.settings.override("guardian.reviewer", mode);
+}
+
+/**
+ * Apply a session-scoped guardian-subagents switch through the same
+ * runtime-override layer. Children already running
+ * keep the settings snapshot `createSubagentSettings` captured at spawn time
+ * (`task/executor.ts`); only children spawned after this call see the new
+ * value.
+ */
+function applyGuardianSubagentsMode(session: AgentSession, mode: GuardianSubagentsMode): void {
+	session.settings.override("guardian.subagents", mode);
+}
+
+function guardianPosture(session: AgentSession, hasUI: boolean) {
+	return getGuardianPosture(session.settings, session.modelRegistry, hasUI);
+}
+
+function configureGuardianReviewerModel(session: AgentSession, selector: string): string | undefined {
+	const rolePattern = expandRoleAlias(selector, session.settings);
+	const resolved = resolveCliModel({
+		cliModel: rolePattern,
+		modelRegistry: session.modelRegistry,
+		preferences: getModelMatchPreferences(session.settings),
+	});
+	if (resolved.error || !resolved.model) {
+		return resolved.error ?? `Model "${selector}" not found. Run "omp models" to see available models.`;
+	}
+	session.settings.overrideModelRoles({ guardian: formatModelString(resolved.model) });
+	return undefined;
+}
+
+async function handleGuardianAppealText(commandArgs: string, runtime: SlashCommandRuntime): Promise<void> {
+	const reviewId = commandArgs.trim();
+	if (!reviewId) {
+		await runtime.output(formatGuardianDenialList(runtime.session.listRecentGuardianDenials()));
+		return;
+	}
+	await reportGuardianDenialSelection(runtime.session, reviewId, runtime.output);
+}
+
+async function handleGuardianAppealTui(commandArgs: string, ctx: InteractiveModeContext): Promise<void> {
+	const reviewId = commandArgs.trim();
+	if (!reviewId) {
+		const denials = ctx.session.listRecentGuardianDenials();
+		if (denials.length === 0) {
+			ctx.showStatus("No reachable guardian denials on this branch.");
+			ctx.editor.setText("");
+			return;
+		}
+		const rows = denials.map(denial => ({
+			denial,
+			label: `${denial.toolName}: ${denial.actionSummary} (${denial.reviewId.slice(0, 8)})`,
+		}));
+		const choice = await ctx.showHookSelector(
+			"Select a guardian denial to re-review",
+			rows.map(row => ({
+				label: row.label,
+				description: `risk: ${row.denial.risk} · authorization: ${row.denial.userAuthorization} · ${row.denial.rationale}`,
+			})),
+		);
+		ctx.editor.setText("");
+		if (!choice) return;
+		const selected = rows.find(row => row.label === choice)?.denial;
+		if (!selected) return;
+		await reportGuardianDenialSelection(ctx.session, selected.reviewId, text => ctx.showStatus(text));
+		return;
+	}
+	await reportGuardianDenialSelection(ctx.session, reviewId, text => ctx.showStatus(text));
+	ctx.editor.setText("");
 }
 
 /** Session-effective `/vision status` line. */
@@ -702,6 +805,215 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 			}
 			runtime.ctx.showStatus("Usage: /computer [on|off|status]");
 			runtime.ctx.editor.setText("");
+		},
+	},
+	{
+		name: "guardian",
+		description: "Configure the Guardian reviewer, reviewer model, and subagent policy",
+		acpInputHint:
+			"[on|headless|off|status|model [selector|status]|subagents [auto|off|write|ask|status]|appeal [review-id]]",
+		subcommands: [
+			{ name: "on", description: "Guardian reviews write- and exec-tier calls on every surface" },
+			{ name: "headless", description: "Guardian reviews only unattended surfaces" },
+			{ name: "off", description: "Turn off Guardian; the stored approval mode governs" },
+			{ name: "status", description: "Show Guardian's full active posture" },
+			{ name: "model", description: "Show or set the session Guardian reviewer model", usage: "[selector|status]" },
+			{
+				name: "subagents",
+				description: "Configure Guardian for subagents spawned after the switch",
+				usage: "[auto|off|write|ask|status]",
+			},
+			{ name: "appeal", description: "Select a Guardian denial for one elevated re-review", usage: "[review-id]" },
+		],
+		allowArgs: true,
+		getTuiAutocompleteDescription: runtime => {
+			const posture = guardianPosture(runtime.ctx.session, true);
+			return `Guardian: ${posture.reviewer === "always" ? "on" : posture.reviewer} · ${posture.effectiveMode}`;
+		},
+		handle: async (command, runtime) => {
+			const { verb, rest } = parseSubcommand(command.args);
+			if (verb === "appeal") {
+				await handleGuardianAppealText(rest, runtime);
+				return commandConsumed();
+			}
+			if (verb === "subagents") {
+				const { verb: subVerb } = parseSubcommand(rest);
+				if (!subVerb || subVerb === "status") {
+					await runtime.output(formatGuardianSubagentsLine(guardianPosture(runtime.session, false)));
+					return commandConsumed();
+				}
+				if (!isGuardianSubagentsMode(subVerb)) {
+					return usage("Usage: /guardian subagents [auto|off|write|ask|status]", runtime);
+				}
+				applyGuardianSubagentsMode(runtime.session, subVerb);
+				await runtime.output(formatGuardianSubagentsLine(guardianPosture(runtime.session, false)));
+				await runtime.notifyConfigChanged?.();
+				return commandConsumed();
+			}
+			if (verb === "model") {
+				const selector = rest.trim();
+				if (!selector || selector.toLowerCase() === "status") {
+					await runtime.output(formatGuardianReviewerLine(guardianPosture(runtime.session, false)));
+					return commandConsumed();
+				}
+				const error = configureGuardianReviewerModel(runtime.session, selector);
+				if (error) return usage(error, runtime);
+				await runtime.output(formatGuardianReviewerModelSet(guardianPosture(runtime.session, false)));
+				await runtime.notifyConfigChanged?.();
+				return commandConsumed();
+			}
+			if (!verb || verb === "status") {
+				await runtime.output(formatGuardianStatus(guardianPosture(runtime.session, false)));
+				return commandConsumed();
+			}
+			if (verb === "approve-for-me") {
+				applyGuardianReviewerMode(runtime.session, "always");
+				await runtime.output(
+					`${formatGuardianStatus(guardianPosture(runtime.session, false))}\nDeprecated: /guardian approve-for-me is deprecated; use /guardian on.`,
+				);
+				await runtime.notifyConfigChanged?.();
+				return commandConsumed();
+			}
+			if (verb === "on" || verb === "headless" || verb === "off") {
+				const reviewer = verb === "on" ? "always" : verb;
+				applyGuardianReviewerMode(runtime.session, reviewer);
+				const posture = guardianPosture(runtime.session, false);
+				await runtime.output(reviewer === "off" ? formatGuardianOffStatus(posture) : formatGuardianStatus(posture));
+				await runtime.notifyConfigChanged?.();
+				return commandConsumed();
+			}
+			const rootMode = resolveRootApprovalModeAlias(verb);
+			if (!rootMode) {
+				return usage("Usage: /guardian [on|headless|off|status|model|subagents|appeal]", runtime);
+			}
+			applyRootApprovalMode(runtime.session, rootMode);
+			const posture = guardianPosture(runtime.session, false);
+			await runtime.output(
+				`${formatRootApprovalModeStatus(rootMode)}${posture.activeForSurface ? `\n${formatGuardianShadowedModeNotice()}` : ""}`,
+			);
+			await runtime.notifyConfigChanged?.();
+			return commandConsumed();
+		},
+		handleTui: async (command, runtime) => {
+			const ctx = runtime.ctx;
+			const { verb, rest } = parseSubcommand(command.args);
+			if (verb === "appeal") {
+				await handleGuardianAppealTui(rest, ctx);
+				return;
+			}
+			if (verb === "subagents") {
+				const { verb: subVerb } = parseSubcommand(rest);
+				if (!subVerb) {
+					const choice = await ctx.showHookSelector(
+						"Guardian approvals for subagents",
+						GUARDIAN_SUBAGENTS_OPTIONS.map(option => ({
+							label: option.label,
+							description: option.description,
+						})),
+					);
+					ctx.editor.setText("");
+					if (!choice) return;
+					const selected = GUARDIAN_SUBAGENTS_OPTIONS.find(option => option.label === choice);
+					if (!selected) return;
+					applyGuardianSubagentsMode(ctx.session, selected.value);
+					ctx.showStatus(formatGuardianSubagentsLine(guardianPosture(ctx.session, true)));
+					return;
+				}
+				if (subVerb === "status") {
+					ctx.showStatus(formatGuardianSubagentsLine(guardianPosture(ctx.session, true)));
+					ctx.editor.setText("");
+					return;
+				}
+				if (!isGuardianSubagentsMode(subVerb)) {
+					ctx.showStatus("Usage: /guardian subagents [auto|off|write|ask|status]");
+					ctx.editor.setText("");
+					return;
+				}
+				applyGuardianSubagentsMode(ctx.session, subVerb);
+				ctx.showStatus(formatGuardianSubagentsLine(guardianPosture(ctx.session, true)));
+				ctx.editor.setText("");
+				return;
+			}
+			if (verb === "model") {
+				const selector = rest.trim();
+				if (!selector || selector.toLowerCase() === "status") {
+					ctx.showStatus(formatGuardianReviewerLine(guardianPosture(ctx.session, true)));
+					ctx.editor.setText("");
+					return;
+				}
+				const error = configureGuardianReviewerModel(ctx.session, selector);
+				if (error) {
+					ctx.showStatus(error);
+					ctx.editor.setText("");
+					return;
+				}
+				ctx.showStatus(formatGuardianReviewerModelSet(guardianPosture(ctx.session, true)));
+				ctx.editor.setText("");
+				return;
+			}
+			if (!verb) {
+				const choice = await ctx.showHookSelector(
+					"Guardian reviewer",
+					GUARDIAN_REVIEWER_OPTIONS.map(option => ({
+						label: option.label,
+						description: option.description,
+					})),
+				);
+				ctx.editor.setText("");
+				if (!choice) return;
+				const selected = GUARDIAN_REVIEWER_OPTIONS.find(option => option.label === choice);
+				if (!selected) return;
+				applyGuardianReviewerMode(ctx.session, selected.value);
+				const posture = guardianPosture(ctx.session, true);
+				ctx.showStatus(selected.value === "off" ? formatGuardianOffStatus(posture) : formatGuardianStatus(posture));
+				return;
+			}
+			if (verb === "status") {
+				ctx.showStatus(formatGuardianStatus(guardianPosture(ctx.session, true)));
+				ctx.editor.setText("");
+				return;
+			}
+			if (verb === "approve-for-me") {
+				applyGuardianReviewerMode(ctx.session, "always");
+				ctx.showStatus(
+					`${formatGuardianStatus(guardianPosture(ctx.session, true))}\nDeprecated: /guardian approve-for-me is deprecated; use /guardian on.`,
+				);
+				ctx.editor.setText("");
+				return;
+			}
+			if (verb === "on" || verb === "headless" || verb === "off") {
+				const reviewer = verb === "on" ? "always" : verb;
+				applyGuardianReviewerMode(ctx.session, reviewer);
+				const posture = guardianPosture(ctx.session, true);
+				ctx.showStatus(reviewer === "off" ? formatGuardianOffStatus(posture) : formatGuardianStatus(posture));
+				ctx.editor.setText("");
+				return;
+			}
+			const rootMode = resolveRootApprovalModeAlias(verb);
+			if (!rootMode) {
+				ctx.showStatus("Usage: /guardian [on|headless|off|status|model|subagents|appeal]");
+				ctx.editor.setText("");
+				return;
+			}
+			applyRootApprovalMode(ctx.session, rootMode);
+			const posture = guardianPosture(ctx.session, true);
+			ctx.showStatus(
+				`${formatRootApprovalModeStatus(rootMode)}${posture.activeForSurface ? `\n${formatGuardianShadowedModeNotice()}` : ""}`,
+			);
+			ctx.editor.setText("");
+		},
+	},
+	{
+		name: "auto-review",
+		description: "Select a guardian denial for one elevated re-review",
+		inlineHint: "[review-id]",
+		allowArgs: true,
+		handle: async (command, runtime) => {
+			await handleGuardianAppealText(command.args, runtime);
+			return commandConsumed();
+		},
+		handleTui: async (command, runtime) => {
+			await handleGuardianAppealTui(command.args, runtime.ctx);
 		},
 	},
 	{

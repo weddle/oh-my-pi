@@ -47,6 +47,7 @@ export default {
 			reset: opts.reset,
 			onChunk: opts.onChunk,
 			onStatus: opts.onStatus,
+			context: opts.context,
 			toolSession: opts.session,
 		});
 		return toExecutorBackendResult(result);

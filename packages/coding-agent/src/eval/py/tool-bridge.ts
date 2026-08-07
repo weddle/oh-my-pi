@@ -7,12 +7,15 @@
  * `ToolSession` registered for the current execution and forwards to the same
  * `callSessionTool` implementation the JS bridge uses.
  */
+import type { AgentToolContext } from "@oh-my-pi/pi-agent-core";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ToolSession } from "../../tools";
 import { callSessionTool, type JsStatusEvent } from "../js/tool-bridge";
 
 export interface PyToolBridgeEntry {
 	toolSession: ToolSession;
+	/** Trusted outer eval context for nested session-tool dispatch. */
+	parentContext: AgentToolContext | undefined;
 	/**
 	 * Turn-cancel handed to the tool implementation. Raw and never deferred, so
 	 * delegated work — above all the subagents `agent()` spawns — stops at once.
@@ -69,6 +72,7 @@ async function callSessionToolPromptOnAbort(name: string, args: unknown, entry: 
 	}
 	const call = callSessionTool(name, args, {
 		session: entry.toolSession,
+		parentContext: entry.parentContext,
 		signal: entry.signal,
 		emitStatus: entry.emitStatus,
 	});
@@ -118,7 +122,7 @@ async function startServer(): Promise<BridgeServer> {
 				return Response.json({ ok: false, error: "Missing session/run/name" }, { status: 400 });
 			}
 			const registrationKey = bridgeRegistrationKey(sessionId, runId);
-			const entry = registrations.get(registrationKey) ?? registrations.get(sessionId);
+			const entry = registrations.get(registrationKey);
 			if (!entry) {
 				return Response.json(
 					{ ok: false, error: `No active Python tool bridge session: ${registrationKey}` },

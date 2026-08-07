@@ -142,6 +142,9 @@ import { expandSlashCommand, type FileSlashCommand } from "../extensibility/slas
 import { normalizeToolEventInput, resolveToolEventInput } from "../extensibility/tool-event-input";
 import { GoalRuntime } from "../goals/runtime";
 import type { GoalModeState } from "../goals/state";
+import type { GuardianGate } from "../guardian/gate";
+import { getGuardianPosture } from "../guardian/posture";
+import { GUARDIAN_APPEAL_MESSAGE_TYPE, type GuardianDeniedAction } from "../guardian/types";
 import type { HindsightSessionState } from "../hindsight/state";
 import { type LocalProtocolOptions, resolveLocalUrlToPath } from "../internal-urls";
 import type { IrcMessage } from "../irc/bus";
@@ -284,6 +287,7 @@ import {
 	type BashExecutionMessage,
 	buildReplanTitleContext,
 	type CustomMessage,
+	type CustomMessageContent,
 	type CustomMessagePayload,
 	convertToLlm,
 	dedupeEphemeralReply,
@@ -609,6 +613,13 @@ export class AgentSession {
 	#sessionStopContinuationCount = 0;
 	#sessionStopHookActive = false;
 	#obfuscator: SecretObfuscator | undefined;
+	/**
+	 * This session's model reviewer for escalated approvals. Reachable from the
+	 * tool context (the wrapper's live enablement check) and from the two appeal
+	 * methods below; both read the same instance, so a `/guardian` switch and a
+	 * `/auto-review` selection always act on one gate.
+	 */
+	readonly #guardian: GuardianGate | undefined;
 	/** Session-start value of `inlineToolDescriptors`; drives handoff tool pruning. */
 	#pruneToolDescriptions = false;
 	#checkpointState: CheckpointState | undefined = undefined;
@@ -922,6 +933,30 @@ export class AgentSession {
 		this.settings = config.settings;
 		this.#modelRegistry = config.modelRegistry;
 		this.#codexResetCoordinator = config.codexResetCoordinator ?? defaultCodexAutoRedeemCoordinator;
+		this.#guardian = config.guardian;
+		const hasUI = config.hasUI ?? false;
+		for (const note of this.settings.migrationNotes) {
+			if (!this.configWarnings.includes(note)) this.configWarnings.push(note);
+		}
+		// Best-effort startup diagnostics: the posture probe is advisory and MUST
+		// never break session construction (embedders and tests pass partial
+		// model registries without getAvailable()).
+		try {
+			const guardianPosture = getGuardianPosture(this.settings, this.#modelRegistry, hasUI);
+			if (guardianPosture.reviewer !== "off" && !guardianPosture.reviewerModel.available) {
+				this.configWarnings.push(
+					`Guardian reviewer ${guardianPosture.reviewerModel.selector} is unavailable (check provider auth); reviews fail closed. Fix modelRoles.guardian or run /guardian off.`,
+				);
+			}
+			if (!hasUI && guardianPosture.reviewer === "off" && guardianPosture.storedMode === "always-ask") {
+				const warning =
+					"Guardian is off with approval mode always-ask on a headless surface; every write/exec call will fail closed with nobody to answer. Run /guardian on or set tools.approvalMode to write/yolo.";
+				this.configWarnings.push(warning);
+				logger.warn(warning);
+			}
+		} catch (error) {
+			logger.debug("guardian: startup posture probe skipped", { error: String(error) });
+		}
 		const bashHost: BashRunnerHost = {
 			agent: this.agent,
 			sessionManager: this.sessionManager,
@@ -5906,6 +5941,87 @@ export class AgentSession {
 	}
 
 	/**
+	 * Persist and render a custom message that never reaches the primary model.
+	 *
+	 * A durable `CustomEntry` stays out of LLM context but is invisible in the
+	 * chat; an ordinary `CustomMessageEntry` is visible but enters context. The
+	 * guardian's approval card and degradation notice need one half of each:
+	 * visible live and in every transcript rebuild, absent from the provider
+	 * context the reviewed agent reads back (that exclusion lives in
+	 * `session-context.ts`). So this persists the entry and emits only
+	 * `message_start` for live UIs — the primary `Agent` is never appended to,
+	 * steered, or followed up, and no turn starts.
+	 */
+	appendDisplayOnlyCustomMessage<T = unknown>(customType: string, content: CustomMessageContent, details?: T): void {
+		const normalized = normalizeCustomMessagePayload<T>({ customType, content, display: true, details });
+		this.sessionManager.appendCustomMessageEntry(
+			normalized.customType,
+			normalized.content,
+			normalized.display,
+			normalized.details,
+			normalized.attribution,
+		);
+		const message: CustomMessage<T> = {
+			role: "custom",
+			customType: normalized.customType,
+			content: normalized.content,
+			display: normalized.display,
+			details: normalized.details,
+			attribution: normalized.attribution,
+			timestamp: Date.now(),
+		};
+		// `message_start` only. `Agent.emitExternalEvent` appends the message to
+		// primary state on `message_end` (and #handleAgentEvent persists it a second
+		// time) — both are exactly what a display-only card must not do. The start
+		// event's one state effect is parking the card in `agent.state.streamMessage`
+		// until the next stream event, and every reader of that field guards on
+		// `role === "assistant"`.
+		this.agent.emitExternalEvent({ type: "message_start", message });
+	}
+
+	/** Guardian denials still reachable on the active branch, newest first. */
+	listRecentGuardianDenials(limit?: number): GuardianDeniedAction[] {
+		return this.#guardian?.listRecentDenials(limit) ?? [];
+	}
+
+	/**
+	 * Record a human appeal of one exact prior denial and ask the agent to retry.
+	 *
+	 * This is not an approval. The gate arms a one-use, hash-bound authorization;
+	 * the next review of that same action still runs, now with the elevated
+	 * authorization on record, and may deny again. The message sent here only
+	 * asks the primary agent to attempt the action a second time — the gate never
+	 * reads it, so transcript text can never stand in for the human's selection.
+	 *
+	 * @returns whether `reviewId` named a reachable denial and armed the appeal.
+	 */
+	async approveGuardianDenial(reviewId: string): Promise<boolean> {
+		const guardian = this.#guardian;
+		if (!guardian) return false;
+		const denial = guardian.authorizeRetry(reviewId);
+		if (!denial) return false;
+		try {
+			await this.sendCustomMessage(
+				{
+					customType: GUARDIAN_APPEAL_MESSAGE_TYPE,
+					content:
+						`The human reviewed auto-reviewer denial ${denial.reviewId} of ${denial.actionSummary} and ` +
+						`authorized exactly one retry of that same action.\n` +
+						`Attempt that action once more, unchanged. The auto-reviewer reviews it again with that ` +
+						`authorization on record and may still deny it. No other action is authorized.`,
+					display: true,
+					attribution: "user",
+				},
+				{ deliverAs: "steer", triggerTurn: true },
+			);
+		} catch (error) {
+			guardian.clearPendingAppeal();
+			throw error;
+		}
+		return true;
+	}
+
+	/**
 	 * Send a user message through the prompt flow.
 	 *
 	 * Omitted `deliverAs` starts a turn when idle and queues as a steer while streaming.
@@ -6331,6 +6447,9 @@ export class AgentSession {
 			this.#planReferenceSent = false;
 			this.#planReferencePath = "local://PLAN.md";
 			this.#advisors.resetSessionState();
+			// An appeal or breaker state armed on the old history must not survive into
+			// the new one; the durable audit entries do, because they happened.
+			this.#guardian?.reset();
 			advisorRecordersDetached = false;
 			this.#reconnectToAgent();
 			// The workspace-roots block must reflect the new session's directory set,
@@ -6749,6 +6868,7 @@ export class AgentSession {
 		}
 		this.agent.replaceMessages(activeMessages ?? sessionContext.messages);
 		this.#advisors.resetSessionState({ preserveCost: true });
+		this.#guardian?.reset();
 		this.#todo.syncFromBranch();
 		this.#closeCodexProviderSessionsForHistoryRewrite();
 		this.#checkpointState = undefined;
@@ -7412,6 +7532,7 @@ export class AgentSession {
 
 			this.agent.replaceMessages(sessionContext.messages);
 			this.#advisors.resetSessionState({ preserveCost: true });
+			this.#guardian?.reset();
 			this.#todo.syncFromBranch();
 			if (switchingToDifferentSession) {
 				this.#closeAllProviderSessions("session switch");
@@ -7691,6 +7812,7 @@ export class AgentSession {
 			if (!skipConversationRestore) {
 				this.agent.replaceMessages(sessionContext.messages);
 				this.#advisors.resetSessionState();
+				this.#guardian?.reset();
 				this.#closeCodexProviderSessionsForHistoryRewrite();
 			}
 
@@ -7818,6 +7940,7 @@ export class AgentSession {
 
 			this.agent.replaceMessages(sessionContext.messages);
 			this.#advisors.resetSessionState();
+			this.#guardian?.reset();
 			this.#closeCodexProviderSessionsForHistoryRewrite();
 			advisorRecordersDetached = false;
 
@@ -8129,6 +8252,7 @@ export class AgentSession {
 		this.agent.replaceMessages(displayContext.messages);
 		this.#rehydrateCheckpointRewindState();
 		this.#advisors.resetSessionState({ preserveCost: true });
+		this.#guardian?.reset();
 		this.#todo.syncFromBranch();
 		this.#closeCodexProviderSessionsForHistoryRewrite();
 
@@ -8250,6 +8374,7 @@ export class AgentSession {
 			settings: this.settings,
 			ui: uiContext,
 			hasUI: true,
+			guardian: this.#guardian,
 		};
 	}
 

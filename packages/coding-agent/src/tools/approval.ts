@@ -11,7 +11,12 @@ import type { AgentTool, ToolApprovalDecision, ToolTier } from "@oh-my-pi/pi-age
 export type { ToolApproval, ToolApprovalDecision, ToolTier } from "@oh-my-pi/pi-agent-core";
 
 export type ApprovalPolicy = "allow" | "deny" | "prompt";
-export type ApprovalMode = "always-ask" | "write" | "yolo";
+// Upstream-identical enum. Guardian is a separate axis (`guardian.reviewer`):
+// while the reviewer is active the effective escalation shape is forced to
+// `always-ask` at the wrapper, and the stored mode is never rewritten. Legacy
+// fork values ("ask", "approve-for-me") are migrated at settings load.
+export const APPROVAL_MODE_VALUES = ["always-ask", "write", "yolo"] as const;
+export type ApprovalMode = (typeof APPROVAL_MODE_VALUES)[number];
 
 type ApprovalSubject = Pick<AgentTool, "name" | "approval" | "formatApprovalDetails">;
 
@@ -92,8 +97,9 @@ export function resolveToolTier(tool: ApprovalSubject, args: unknown): ToolTier 
 	return getToolDecision(tool, args).tier;
 }
 
-function modeApprovesTier(mode: ApprovalMode, tier: ToolTier): boolean {
-	return TIER_RANK[tier] <= TIER_RANK[APPROVAL_MODE_MAX_TIER[mode]];
+/** Return whether an authorized tier covers a requested same-or-lower tier. */
+export function toolTierCovers(grantTier: ToolTier, requestedTier: ToolTier): boolean {
+	return TIER_RANK[requestedTier] <= TIER_RANK[grantTier];
 }
 
 /**
@@ -171,7 +177,7 @@ export function resolveApproval(
 		return { policy: userPolicy, tier: decision.tier, override: false, source: "user" };
 	}
 
-	if (modeApprovesTier(mode, decision.tier)) {
+	if (toolTierCovers(APPROVAL_MODE_MAX_TIER[mode], decision.tier)) {
 		return { policy: "allow", tier: decision.tier, override: false, source: "mode" };
 	}
 

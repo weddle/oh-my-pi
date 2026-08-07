@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { logger, postmortem, Snowflake, untilAborted } from "@oh-my-pi/pi-utils";
 import { JsRuntime, type RuntimeHooks } from "../../../eval/js/shared/runtime";
-import { callSessionTool } from "../../../eval/js/tool-bridge";
 import { resizeImage } from "../../../utils/image-resize";
 import type { ToolSession } from "../../index";
 import { resolveToCwd } from "../../path-utils";
@@ -1471,9 +1470,14 @@ export async function runCmuxCode(tab: CmuxTab, opts: RunCmuxCodeOptions): Promi
 				throwIfAborted(signal);
 				output.pushDisplay(displayed);
 			},
-			callTool: (name, args) => {
+			callTool: async () => {
 				throwIfAborted(signal);
-				return callSessionTool(name, args, { session: opts.session, signal });
+				// Cmux code has only a ToolSession, never the AgentToolContext
+				// that anchors nested approval authority. Do not manufacture that
+				// authority from the session: fail the bridge closed instead.
+				throw new ToolError(
+					"Nested session tool calls from cmux browser code are blocked: no trusted parent tool context is available.",
+				);
 			},
 		};
 		// Like the inline worker fallback, cmux runs user JS in-process: awaited cmux/tool calls

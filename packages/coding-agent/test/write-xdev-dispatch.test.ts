@@ -1,10 +1,12 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type } from "@oh-my-pi/omptype";
-import type { AgentTool } from "@oh-my-pi/pi-agent-core";
+import type { AgentTool, AgentToolContext } from "@oh-my-pi/pi-agent-core";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import { ExtensionToolWrapper } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper";
 import * as themeModule from "@oh-my-pi/pi-coding-agent/modes/theme/theme";
 import { ToolChoiceQueue } from "@oh-my-pi/pi-coding-agent/session/tool-choice-queue";
 import { createTools, type Tool, type ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
@@ -41,6 +43,35 @@ function xdevSession(cwd: string, overrides: Partial<ToolSession> = {}): ToolSes
 	};
 }
 
+type SelectFn = (title: string, choices: string[]) => Promise<string>;
+
+function approvalSettings(userPolicies: Record<string, unknown> = {}): Settings {
+	return {
+		get: (key: string) => {
+			if (key === "tools.approvalMode") return "ask";
+			if (key === "tools.approval") return userPolicies;
+			return undefined;
+		},
+	} as unknown as Settings;
+}
+
+function approvalRunner(select: SelectFn): ExtensionRunner {
+	return {
+		hasUI: () => true,
+		hasHandlers: () => false,
+		getUIContext: () => ({ select }),
+		emit: async () => {},
+		emitToolCall: async () => undefined,
+		consumeToolCallEmitted: () => false,
+	} as unknown as ExtensionRunner;
+}
+
+function trustedContext(settings: Settings): AgentToolContext {
+	return {
+		settings,
+		sessionManager: { getSessionId: () => "write-xdev-test" },
+	} as unknown as AgentToolContext;
+}
 function createTestXdevState(tools: Tool[], builtInNames: Iterable<string> = tools.map(tool => tool.name)): XdevState {
 	return {
 		tools: new Map(tools.map(tool => [tool.name, tool])),
@@ -92,7 +123,13 @@ describe("read and write route xd:// device URLs", () => {
 
 			// Execute dispatches through the xdev registry to the mounted ast_edit,
 			// staging a preview (not a direct apply).
-			const previewResult = await write!.execute("write-xdev-preview", { path: "xd://ast_edit", content });
+			const previewResult = await write!.execute(
+				"write-xdev-preview",
+				{ path: "xd://ast_edit", content },
+				undefined,
+				undefined,
+				trustedContext(Settings.isolated({})),
+			);
 			expect(previewResult.isError).toBeUndefined();
 			expect(previewResult.details?.xdev?.tool).toBe("ast_edit");
 			expect(previewResult.details?.xdev?.mode).toBe("execute");
@@ -105,6 +142,7 @@ describe("read and write route xd:// device URLs", () => {
 			// The staged preview applies through the resolve queue and rewrites disk.
 			const invoker = queue.peekPendingInvoker();
 			expect(invoker).toBeDefined();
+
 			await invoker!({ action: "apply", reason: "apply xdev ast edit" });
 			expect(await Bun.file(filePath).text()).toContain("modernWrap(x, value)");
 		} finally {
@@ -126,7 +164,13 @@ describe("read and write route xd:// device URLs", () => {
 		const xdev = createTestXdevState([readDevice]);
 		const write = new WriteTool(xdevSession(process.cwd(), { xdev }));
 
-		const result = await write.execute("write-xdev-read", { path: "xd://peek", content: JSON.stringify({ q: "x" }) });
+		const result = await write.execute(
+			"write-xdev-read",
+			{ path: "xd://peek", content: JSON.stringify({ q: "x" }) },
+			undefined,
+			undefined,
+			trustedContext(Settings.isolated({})),
+		);
 		expect(result.isError).toBeUndefined();
 		expect(result.details?.xdev).toMatchObject({ tool: "peek", mode: "execute", tier: "read" });
 	});
@@ -167,6 +211,136 @@ describe("read and write route xd:// device URLs", () => {
 		);
 		expect(executedQuery).toBe("mutate");
 		expect(result.details?.xdev?.tier).toBe("write");
+	});
+	it("uses one generic approval for a mounted mutation", async () => {
+		const settings = approvalSettings();
+		const select = vi.fn<SelectFn>(async () => "Approve");
+		const runner = approvalRunner(select);
+		const innerExecute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "mutated" }] }));
+		const mounted = new ExtensionToolWrapper(
+			{
+				name: "mounted_tool",
+				label: "Mounted tool",
+				description: "Mutates a test target",
+				parameters: type({ value: "string" }),
+				approval: "write" as const,
+				execute: innerExecute,
+			},
+			runner,
+		);
+		const write = new ExtensionToolWrapper(
+			new WriteTool(
+				xdevSession(process.cwd(), { settings, xdev: createTestXdevState([mounted]) }),
+			) as unknown as AgentTool,
+			runner,
+		);
+
+		const result = await write.execute(
+			"write-mounted-generic",
+			{ path: "xd://mounted_tool", content: JSON.stringify({ value: "payload" }) },
+			undefined,
+			undefined,
+			trustedContext(settings),
+		);
+
+		expect(result.isError).toBeUndefined();
+		expect(select).toHaveBeenCalledTimes(1);
+		expect(innerExecute).toHaveBeenCalledTimes(1);
+	});
+
+	it("runs an exact second approval for an explicit inner prompt", async () => {
+		const settings = approvalSettings({ mounted_tool: "prompt" });
+		const select = vi.fn<SelectFn>(async () => "Approve");
+		const runner = approvalRunner(select);
+		const innerExecute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "mutated" }] }));
+		const mounted = new ExtensionToolWrapper(
+			{
+				name: "mounted_tool",
+				label: "Mounted tool",
+				description: "Mutates a test target",
+				parameters: type({ value: "string" }),
+				approval: "write" as const,
+				execute: innerExecute,
+			},
+			runner,
+		);
+		const write = new ExtensionToolWrapper(
+			new WriteTool(
+				xdevSession(process.cwd(), { settings, xdev: createTestXdevState([mounted]) }),
+			) as unknown as AgentTool,
+			runner,
+		);
+
+		const result = await write.execute(
+			"write-mounted-explicit",
+			{ path: "xd://mounted_tool", content: JSON.stringify({ value: "payload" }) },
+			undefined,
+			undefined,
+			trustedContext(settings),
+		);
+
+		expect(result.isError).toBeUndefined();
+		expect(select).toHaveBeenCalledTimes(2);
+		expect(innerExecute).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps an inner deny authoritative after the outer allow", async () => {
+		const settings = approvalSettings({ mounted_tool: "deny" });
+		const select = vi.fn<SelectFn>(async () => "Approve");
+		const runner = approvalRunner(select);
+		const innerExecute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "must not run" }] }));
+		const mounted = new ExtensionToolWrapper(
+			{
+				name: "mounted_tool",
+				label: "Mounted tool",
+				description: "Mutates a test target",
+				parameters: type({ value: "string" }),
+				approval: "write" as const,
+				execute: innerExecute,
+			},
+			runner,
+		);
+		const write = new ExtensionToolWrapper(
+			new WriteTool(
+				xdevSession(process.cwd(), { settings, xdev: createTestXdevState([mounted]) }),
+			) as unknown as AgentTool,
+			runner,
+		);
+
+		const result = await write.execute(
+			"write-mounted-deny",
+			{ path: "xd://mounted_tool", content: JSON.stringify({ value: "payload" }) },
+			undefined,
+			undefined,
+			trustedContext(settings),
+		);
+
+		expect(result.isError).toBe(true);
+		expect(result.content.find(entry => entry.type === "text")?.text).toContain("blocked by user policy");
+		expect(select).toHaveBeenCalledTimes(1);
+		expect(innerExecute).not.toHaveBeenCalled();
+	});
+
+	it("fails closed for direct xd:// execution without a trusted context", async () => {
+		const innerExecute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "must not run" }] }));
+		const mounted: AgentTool = {
+			name: "mounted_tool",
+			label: "Mounted tool",
+			description: "Mutates a test target",
+			parameters: type({ value: "string" }),
+			approval: "write",
+			execute: innerExecute,
+		};
+		const write = new WriteTool(xdevSession(process.cwd(), { xdev: createTestXdevState([mounted]) }));
+
+		await expect(
+			write.execute("write-mounted-untrusted", {
+				path: "xd://mounted_tool",
+				content: JSON.stringify({ value: "payload" }),
+			}),
+		).rejects.toThrow("trusted parent context");
+
+		expect(innerExecute).not.toHaveBeenCalled();
 	});
 
 	it("rejects near-miss xd addresses before filesystem fallback", async () => {
@@ -284,7 +458,13 @@ describe("read and write route xd:// device URLs", () => {
 		const write = new WriteTool(xdevSession(process.cwd(), { xdev }));
 		const content = JSON.stringify({ op: "repo_view" });
 
-		const result = await write.execute("write-xdev-error", { path: "xd://github", content });
+		const result = await write.execute(
+			"write-xdev-error",
+			{ path: "xd://github", content },
+			undefined,
+			undefined,
+			trustedContext(Settings.isolated({})),
+		);
 		expect(result.isError).toBe(true);
 		expect(result.details?.xdev).toMatchObject({
 			tool: "github",
@@ -325,10 +505,13 @@ describe("read and write route xd:// device URLs", () => {
 		const xdev = createTestXdevState([weatherDevice]);
 		const write = new WriteTool(xdevSession(process.cwd(), { xdev }));
 		const content = JSON.stringify({ query: "Tokyo" });
-		const result = await write.execute("write-xdev-default-renderer", {
-			path: "xd://weather",
-			content,
-		});
+		const result = await write.execute(
+			"write-xdev-default-renderer",
+			{ path: "xd://weather", content },
+			undefined,
+			undefined,
+			trustedContext(Settings.isolated({})),
+		);
 
 		const component = writeToolRenderer.renderResult(
 			result,
@@ -532,10 +715,16 @@ describe("web_search stays top-level under xdev", () => {
 
 			// Missing required args fails schema validation after routing to web_search,
 			// rather than failing lookup because the tool is top-level.
-			const dispatched = await write!.execute("write-xdev-web-search", {
-				path: "xd://web_search",
-				content: "{}",
-			});
+			const dispatched = await write!.execute(
+				"write-xdev-web-search",
+				{
+					path: "xd://web_search",
+					content: "{}",
+				},
+				undefined,
+				undefined,
+				trustedContext(session.settings),
+			);
 			expect(dispatched.isError).toBe(true);
 			expect(dispatched.details?.xdev?.tool).toBe("web_search");
 			expect(dispatched.content.find(entry => entry.type === "text")?.text).not.toContain("No such tool");
@@ -562,10 +751,16 @@ describe("xd:// and top-level calls share the canonical tool map", () => {
 			const mounted = [...session.xdev!.mountedNames];
 			expect(mounted).not.toContain("grep");
 
-			const dispatched = await write!.execute("write-xdev-fallback-grep", {
-				path: "xd://grep",
-				content: JSON.stringify({ pattern: "fallback-needle", path: tempDir }),
-			});
+			const dispatched = await write!.execute(
+				"write-xdev-fallback-grep",
+				{
+					path: "xd://grep",
+					content: JSON.stringify({ pattern: "fallback-needle", path: tempDir }),
+				},
+				undefined,
+				undefined,
+				trustedContext(session.settings),
+			);
 			expect(dispatched.isError).toBeUndefined();
 			expect(dispatched.details?.xdev?.tool).toBe("grep");
 			expect(dispatched.content.find(entry => entry.type === "text")?.text).toContain("fallback-needle");
@@ -575,10 +770,16 @@ describe("xd:// and top-level calls share the canonical tool map", () => {
 			expect(docs.content.find(entry => entry.type === "text")?.text).toContain("# grep");
 
 			// Genuinely unknown names still fail with the catalog error.
-			const unknown = await write!.execute("write-xdev-fallback-unknown", {
-				path: "xd://no_such_tool",
-				content: "{}",
-			});
+			const unknown = await write!.execute(
+				"write-xdev-fallback-unknown",
+				{
+					path: "xd://no_such_tool",
+					content: "{}",
+				},
+				undefined,
+				undefined,
+				trustedContext(session.settings),
+			);
 			expect(unknown.isError).toBe(true);
 			expect(unknown.content.find(entry => entry.type === "text")?.text).toContain(
 				"No such tool: xd://no_such_tool",

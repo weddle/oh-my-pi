@@ -14,7 +14,7 @@ import { callSessionTool } from "../eval/js/tool-bridge";
 import computerDescription from "../prompts/tools/computer.md" with { type: "text" };
 import { enforceInlineByteCap } from "../session/streaming-output";
 import { truncateForPrompt } from "./approval";
-import type { ComputerScreenshot, ComputerSessionSnapshot } from "./computer/protocol";
+import type { ComputerRunOk, ComputerScreenshot, ComputerSessionSnapshot } from "./computer/protocol";
 import { type ComputerController, ComputerSupervisor, registerComputerController } from "./computer/supervisor";
 import type { ToolSession } from "./index";
 import { ToolError, throwIfAborted } from "./tool-errors";
@@ -101,14 +101,24 @@ export class ComputerTool implements AgentTool<ComputerSchema, ComputerToolDetai
 	readonly #controller: ComputerController;
 	readonly #unregisterOwner: () => void;
 	#closed = false;
+	#parentContext?: AgentToolContext;
 	#description?: string;
 
 	constructor(
 		readonly session: ToolSession,
-		createController: ComputerControllerFactory = currentSession =>
-			new ComputerSupervisor(currentSession, undefined, undefined, callSessionTool),
+		createController?: ComputerControllerFactory,
 	) {
-		this.#controller = createController(session);
+		const controllerFactory =
+			createController ??
+			((currentSession: ToolSession) =>
+				new ComputerSupervisor(currentSession, undefined, undefined, (name, args, options) =>
+					callSessionTool(name, args, {
+						session: options.session,
+						signal: options.signal,
+						parentContext: this.#parentContext,
+					}),
+				));
+		this.#controller = controllerFactory(session);
 		this.#unregisterOwner = registerComputerController(
 			session.getEvalKernelOwnerId?.() ?? undefined,
 			this.#controller,
@@ -129,7 +139,7 @@ export class ComputerTool implements AgentTool<ComputerSchema, ComputerToolDetai
 		params: ComputerToolInput,
 		signal?: AbortSignal,
 		_onUpdate?: AgentToolUpdateCallback<ComputerToolDetails>,
-		_context?: AgentToolContext,
+		context?: AgentToolContext,
 	): Promise<AgentToolResult<ComputerToolDetails>> {
 		throwIfAborted(signal);
 		if (this.#closed) throw new ToolError("Computer session is closed");
@@ -150,7 +160,14 @@ export class ComputerTool implements AgentTool<ComputerSchema, ComputerToolDetai
 			display: this.session.settings.get("computer.display") ?? "all",
 			readOnly: !!params.read_only,
 		};
-		const run = await this.#controller.run(params.code, timeoutSeconds * 1000, snapshot, signal);
+		const previousParentContext = this.#parentContext;
+		this.#parentContext = context;
+		let run: ComputerRunOk;
+		try {
+			run = await this.#controller.run(params.code, timeoutSeconds * 1000, snapshot, signal);
+		} finally {
+			this.#parentContext = previousParentContext;
+		}
 		throwIfAborted(signal);
 
 		const details: ComputerToolDetails = {
